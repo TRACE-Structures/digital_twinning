@@ -405,8 +405,17 @@ class CRPS(ProbabilisticModel):
     #  Training                                                            #
     # ------------------------------------------------------------------ #
     def train(self, q, y, k_fold=None, device='cpu', split_type='shuffle', random_seed=1997, train_test_ratio=0.8,
-              **params):
+              refit_full=True, **params):
         """ Train the CRPS model.
+
+            With refit_full=True (default) the final network uses ALL rows of q, y,
+            as TabPFN does, so the model types are compared on the same data:
+              1. a network is trained on train_test_ratio of the rows with early
+                 stopping on the rest; this only fixes the number of epochs E;
+              2. a fresh network is trained on all rows for exactly E epochs (same
+                 optimizer, lr, batch size), without validation.
+            The scalers are fitted on all rows. With refit_full=False the old
+            behaviour is kept (final network = the early-stopped one).
 
             Parameters
             ----------
@@ -428,41 +437,17 @@ class CRPS(ProbabilisticModel):
             random_seed : int, optional
                 Seed of the train/validation split and the cross-validation folds.
             train_test_ratio : float, optional
-                Fraction of the rows used for training; the rest is the validation
-                set for early stopping (default 0.8).
+                Fraction of the rows used for training in stage 1; the rest is the
+                validation set for early stopping (default 0.8).
+            refit_full : bool, optional
+                Refit the final network on all rows for the early-stopped number of
+                epochs (default True, see above).
             **params : dict
                 Passed to CRPSInner.train_and_validate, e.g. gpu_memory_fraction,
                 max_epoch, max_patience, batch_size, lr, val_seed, verbose.
         """
-        self._check_finite(q, y)
-        q_train, q_val, y_train, y_val = self.train_test_split(q, y, train_test_ratio=train_test_ratio, random_seed=random_seed,
-                                                               split_type=split_type)
-        # Keep only the training part as data of the model (used e.g. as prior in plot_posterior);
-        # the validation rows are only needed for early stopping during this call.
-        self.samples, self.QoI = q_train, y_train
-
-        self.train_config = dict(params, device=str(device), split_type=split_type, random_seed=random_seed,
-                                 train_test_ratio=train_test_ratio)
-
-        self.q_scaler = StandardScaler().fit(q_train)
-        self.y_scaler = StandardScaler().fit(y_train)
-
-        q_train_tensor = torch.tensor(self.q_scaler.transform(q_train), dtype=torch.float32)
-        q_val_tensor = torch.tensor(self.q_scaler.transform(q_val), dtype=torch.float32)
-
-        y_train_tensor = torch.tensor(self.y_scaler.transform(y_train), dtype=torch.float32)
-        y_val_tensor = torch.tensor(self.y_scaler.transform(y_val), dtype=torch.float32)
-
-        print(f'----- Training started for \'CRPSModel\' model -----')
-
-        if k_fold is not None:
-            self.cv_train_losses, self.cv_val_losses = self.cross_validation(
-                q_train_tensor, y_train_tensor, k_fold, random_seed=random_seed, device=device, **params)
-            self.model = self._build_inner()      # fresh network for the final fit
-
-        _, self.history = self.model.train_and_validate(q_train_tensor, y_train_tensor, q_val_tensor, y_val_tensor,
-                                                        device=device, **params)
-        print(f'----- Training ended for \'CRPSModel\' model -----')
+        self._train_network('CRPSModel', q, y, device, k_fold, split_type, random_seed, train_test_ratio,
+                            refit_full, params)
 
     def train_and_validate(self, xi_train, yt_train, xi_val, yt_val, **params):
         """ Fit a freshly initialized network on one cross-validation fold.
@@ -615,12 +600,17 @@ class CRPS(ProbabilisticModel):
                 log_every : int, optional
                     With verbose, print every log_every epochs (default 10).
 
+                X_val, y_val may be None: then the network is trained for exactly
+                max_epoch epochs without validation (refit on all rows) and the
+                final state is kept.
+
                 Returns
                 -------
                 self
                     The trained network (best validation state), on the CPU.
                 dict
-                    History with keys 'epoch', 'train_loss', 'val_loss'.
+                    History with keys 'epoch', 'train_loss', 'val_loss' and
+                    'best_epoch' (epoch of the kept state).
             """
             self.batch_size = batch_size
 
@@ -628,7 +618,7 @@ class CRPS(ProbabilisticModel):
             if optimizer.lower() not in optimizers:
                 raise ValueError(f"Unknown optimizer '{optimizer}'")
 
-            history = {"epoch": [], "train_loss": [], "val_loss": []}
+            history = {"epoch": [], "train_loss": [], "val_loss": [], "best_epoch": None}
             # The loop runs in its own method, so all its GPU tensors (batches, optimizer
             # state) are freed before use_device releases the GPU memory.
             with use_device(self, device, gpu_memory_fraction) as dev:
@@ -661,12 +651,17 @@ class CRPS(ProbabilisticModel):
                     losses.append(loss.item())
                 scheduler.step()
 
+                train_loss = float(np.mean(losses))
+                if X_val is None:                   # refit: fixed number of epochs, no validation
+                    if self._refit_epoch_done(epoch, train_loss, history, verbose, log_every, max_epoch):
+                        best_state = self._cpu_state()
+                        continue
+                    break
                 self.eval()
                 with torch.no_grad(), torch.random.fork_rng(devices=rng_devices(dev)):
                     if val_seed is not None:
                         torch.manual_seed(val_seed)
                     val_loss = self._validation_loss(X_val, y_val, dev, val_batch_size)
-                train_loss = float(np.mean(losses))
 
                 history["epoch"].append(epoch)
                 history["train_loss"].append(train_loss)
@@ -687,6 +682,7 @@ class CRPS(ProbabilisticModel):
 
                 if val_loss < best_val - min_delta:
                     best_val, best_state, bad_epochs = val_loss, self._cpu_state(), 0
+                    history["best_epoch"] = epoch
                 else:
                     bad_epochs += 1
                 if bad_epochs > max_patience:
@@ -694,6 +690,23 @@ class CRPS(ProbabilisticModel):
                         print(f"Early stopping at epoch {epoch} (best val loss {best_val:.4f})")
                     break
             return best_state
+
+        @staticmethod
+        def _refit_epoch_done(epoch, train_loss, history, verbose, log_every, max_epoch):
+            """ Book-keeping of one refit epoch (no validation). False: stop (non-finite loss). """
+            if not np.isfinite(train_loss):
+                if epoch == 0:
+                    raise FloatingPointError("Training loss is not finite in the first refit epoch; try a "
+                                             "lower lr or check the data for NaN/inf.")
+                warnings.warn(f"Refit loss became non-finite at epoch {epoch}; keeping epoch {epoch - 1}.")
+                return False
+            history["epoch"].append(epoch)
+            history["train_loss"].append(train_loss)
+            history["val_loss"].append(np.nan)
+            history["best_epoch"] = epoch
+            if verbose and (epoch % log_every == 0 or epoch == max_epoch - 1):
+                print(f"refit epoch {epoch:4d} | train {train_loss:.4f}")
+            return True
 
         def _cpu_state(self):
             return {k: v.detach().to("cpu", copy=True) for k, v in self.state_dict().items()}

@@ -249,8 +249,8 @@ def plot_remained_effects_over_time(reference_effects, monitoring_effects, outpu
         ax.axhspan(hi, warn_hi, color=WARNING_COLOR, alpha=0.35, linewidth=0,
                    label=f'Warning (±{ratio:.0%} of the reference range)')
         ax.axhspan(warn_lo, lo, color=WARNING_COLOR, alpha=0.35, linewidth=0)
-        ax.axhline(med, color=REFERENCE_COLOR, linestyle='--', linewidth=1.2, label='Reference median')
-        ax.scatter(x[~alerted], values[~alerted], s=6, color=MONITORING_COLOR, alpha=0.7, linewidths=0,
+        ax.axhline(med, color=MONITORING_COLOR, linestyle='--', linewidth=1.2, label='Reference median')
+        ax.scatter(x[~alerted], values[~alerted], s=6, color=REFERENCE_COLOR, alpha=0.7, linewidths=0,
                    label='Monitoring')
         ax.scatter(x[alerted], values[alerted], s=16, marker='x', color=CRITICAL_COLOR, linewidths=1.0,
                    label='Alert (beyond the warning region)')
@@ -262,3 +262,177 @@ def plot_remained_effects_over_time(reference_effects, monitoring_effects, outpu
     fig.suptitle('Remained effects at the reference condition', x=0.01, ha='left', fontsize=11, color=INK_SECONDARY)
     plt.close(fig)
     return fig
+
+
+
+# ---------------------------------------------------------------------- #
+#  Inputs and outputs over time (no effect removal)                       #
+# ---------------------------------------------------------------------- #
+# Validated categorical order after the output color (series 1): orange, aqua, yellow,
+# magenta, green. Inputs also differ by line style, so they never rely on color alone.
+INPUT_COLORS = ('#eb6834', '#1baf7a', '#eda100', '#e87ba4', '#008300')
+INPUT_STYLES = ('-', '--', '-.', ':', (0, (5, 1, 1, 1)))
+ 
+ 
+def _as_axis(values, n):
+    """ Timestamps stay timestamps; numbers (e.g. elapsed seconds) stay numbers. """
+    values = pd.Index(values)
+    if len(values) != n:
+        raise ValueError(f"time has {len(values)} values, the data have {n} rows")
+    if pd.api.types.is_numeric_dtype(values) and not pd.api.types.is_bool_dtype(values):
+        return values.to_numpy(dtype=float)
+    return pd.DatetimeIndex(pd.to_datetime(values))
+ 
+ 
+def _time_axis(outputs, inputs, time, n):
+    """ Time axis: given values or column name, a DatetimeIndex, a 'time' column, else 0..n-1.
+ 
+        Numeric values (e.g. elapsed seconds) are used as numbers, not as dates.
+    """
+    if time is not None:
+        if isinstance(time, str):
+            for frame in (inputs, outputs):
+                if time in frame.columns:
+                    return _as_axis(frame[time], n)
+            raise ValueError(f"No column called '{time}' in inputs or outputs")
+        return _as_axis(time, n)
+    for frame in (outputs, inputs):
+        if isinstance(frame.index, pd.DatetimeIndex):
+            return frame.index
+    for frame in (inputs, outputs):
+        if 'time' in frame.columns:
+            return _as_axis(frame['time'], n)
+    return np.arange(n)
+ 
+ 
+def plot_inputs_and_outputs_over_time(outputs, inputs, time=None, output_names=None, input_names=None,
+                                      max_outputs=6, flip_negative=True, smooth=None,
+                                      scale_quantiles=(0.01, 0.99), point_size=4, sample_interval=None,
+                                      xlabel=None):
+    ''' Output samples over time with the inputs drawn as curves behind them.
+ 
+        One panel per output. The output samples are points; every input is a curve
+        rescaled to the output's range, so input and output can be compared by eye
+        (no effect is removed). An input is mapped linearly from its own quantile range
+        `scale_quantiles` onto that of the output. With flip_negative, an input that is
+        negatively correlated with the output is drawn upside down, so that a strong
+        correlation always shows as curves moving together; the legend says so and
+        gives the Pearson correlation r.
+ 
+        Parameters
+        ----------
+        outputs : pd.DataFrame
+            Output samples (e.g. measured frequencies), one row per time step.
+        inputs : pd.DataFrame
+            Input values (e.g. temperature and humidity) with the same rows.
+        time : str or array-like, optional
+            Time axis: a column name of inputs/outputs, or the values (timestamps, or
+            numbers such as elapsed seconds). Default: a DatetimeIndex of outputs or
+            inputs, else a 'time' column, else the row number (data without
+            timestamps; rows are then matched by position).
+        output_names, input_names : list of str, optional
+            Columns to show (default: numeric columns; at most max_outputs outputs).
+        max_outputs : int, optional
+            Number of output panels when output_names is None (default 6).
+        flip_negative : bool, optional
+            Draw negatively correlated inputs upside down (default True).
+        smooth : int or str, optional
+            Rolling mean of the input curves: a number of rows (e.g. 24), or a
+            duration such as '24h' (needs timestamps or sample_interval). The
+            correlation r is always computed from the raw values.
+        scale_quantiles : tuple of float, optional
+            Quantile range used for the rescaling (default 1 % - 99 %), robust to
+            single extreme values.
+        point_size : float, optional
+            Marker size of the output samples (default 4).
+        sample_interval : str, optional
+            Spacing of the rows for data without timestamps, e.g. '1h'. Only used to
+            turn a duration smooth (e.g. '24h') into a number of rows.
+        xlabel : str, optional
+            Label of the x axis (default: 'Time' or 'Measurement').
+ 
+        Returns
+        -------
+        matplotlib.figure.Figure '''
+ 
+    outputs = outputs.to_frame() if isinstance(outputs, pd.Series) else pd.DataFrame(outputs)
+    inputs = inputs.to_frame() if isinstance(inputs, pd.Series) else pd.DataFrame(inputs)
+    n = len(outputs)
+    if len(inputs) != n:
+        raise ValueError(f"inputs have {len(inputs)} rows, outputs {n}; they must describe the same time steps")
+    if output_names is None:
+        output_names = list(outputs.select_dtypes('number').columns[:max_outputs])
+    if input_names is None:
+        input_names = list(inputs.select_dtypes('number').columns)
+    for names, frame, what in ((output_names, outputs, 'outputs'), (input_names, inputs, 'inputs')):
+        missing = [c for c in names if c not in frame.columns]
+        if missing:
+            raise ValueError(f"No column(s) {missing} in {what}")
+    if not output_names or not input_names:
+        raise ValueError("Nothing to plot: no numeric output or input columns")
+    x = _time_axis(outputs, inputs, time, n)
+    timed = isinstance(x, pd.DatetimeIndex)
+ 
+    window = smooth
+    if isinstance(smooth, str) and not timed:
+        if sample_interval is None:
+            raise ValueError(f"smooth={smooth!r} is a duration, but the data have no timestamps. Give smooth as a "
+                             f"number of rows (e.g. 24 for 24 h of hourly data) or pass sample_interval (e.g. '1h').")
+        window = int(round(pd.Timedelta(smooth) / pd.Timedelta(sample_interval)))
+    if window is not None and not isinstance(window, str):
+        window = int(window)
+        if window < 1:
+            raise ValueError("smooth must be at least 1 row")
+    if timed and isinstance(window, str) and not x.is_monotonic_increasing:
+        raise ValueError("A duration smooth needs increasing timestamps; sort the data by time first.")
+ 
+    def curve_values(name):
+        values = pd.Series(inputs[name].to_numpy(dtype=float), index=x if timed else None)
+        if window is not None:
+            values = values.rolling(window, min_periods=1, center=True).mean()
+        return values.to_numpy()
+ 
+    curves = {name: curve_values(name) for name in input_names}
+    raw_inputs = {name: inputs[name].to_numpy(dtype=float) for name in input_names}
+ 
+    k = len(output_names)
+    fig, axes = plt.subplots(k, 1, figsize=(12, 2.2 * k + 0.9), sharex=True, facecolor=SURFACE,
+                             constrained_layout=True, squeeze=False)
+    axes = axes[:, 0]
+    for ax, out_name in zip(axes, output_names):
+        _style_axis(ax)
+        y = outputs[out_name].to_numpy(dtype=float)
+        lo, hi = np.nanquantile(y, scale_quantiles)
+        for i, in_name in enumerate(input_names):
+            raw = raw_inputs[in_name]
+            ok = np.isfinite(raw) & np.isfinite(y)
+            r = np.corrcoef(raw[ok], y[ok])[0, 1] if ok.sum() > 2 and raw[ok].std() > 0 and y[ok].std() > 0 \
+                else np.nan
+            vlo, vhi = np.nanquantile(raw, scale_quantiles)
+            t = (curves[in_name] - vlo) / (vhi - vlo) if vhi > vlo else np.full(n, 0.5)
+            flipped = bool(flip_negative and np.isfinite(r) and r < 0)
+            if flipped:
+                t = 1.0 - t
+            ax.plot(x, lo + t * (hi - lo), color=INPUT_COLORS[i % len(INPUT_COLORS)],
+                    linestyle=INPUT_STYLES[i % len(INPUT_STYLES)], linewidth=1.6, alpha=0.9, zorder=1,
+                    label=f"{in_name}  (r = {r:+.2f}{', drawn inverted' if flipped else ''})")
+        ax.scatter(x, y, s=point_size, color=REFERENCE_COLOR, alpha=0.3 if n > 2000 else 0.6, linewidths=0,
+                   zorder=2, label=out_name)
+        ax.set_ylabel(out_name, rotation=0, ha='right', va='center', fontsize=9, color=INK)
+        leg = ax.legend(loc='lower left', bbox_to_anchor=(0, 1.0), fontsize=8, frameon=False, labelcolor=INK,
+                        ncol=len(input_names) + 1, markerscale=2.5, borderaxespad=0.2)
+        for handle in leg.legend_handles:
+            handle.set_alpha(1)
+    _format_x(axes[-1], x)
+    if xlabel is not None:
+        axes[-1].set_xlabel(xlabel)
+    elif not timed and time is not None:
+        axes[-1].set_xlabel('Time')
+    q_lo, q_hi = scale_quantiles
+    fig.suptitle(f'Outputs (points) and inputs (curves, rescaled from their {q_lo:.0%}-{q_hi:.0%} range to that '
+                 f'of each output' + (f', rolling mean {smooth}' + ('' if isinstance(smooth, str) else ' rows')
+                                      if smooth is not None else '') + ')',
+                 x=0.01, ha='left', fontsize=11, color=INK_SECONDARY)
+    plt.close(fig)
+    return fig
+ 

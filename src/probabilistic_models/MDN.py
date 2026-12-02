@@ -227,13 +227,63 @@ class MDN(ProbabilisticModel):
                 Shape (n_samples, n_outputs) for a single input row (as before),
                 shape (n, n_samples, n_outputs) for several rows.
         """
+        out = self.sample(features, n_samples=n_samples, seed=seed, device=device,
+                          gpu_memory_fraction=gpu_memory_fraction, chunk_size=chunk_size)
+        return out[0] if out.shape[0] == 1 else out
+
+    def sample(self, features, n_samples=2000, seed=None, device=None, gpu_memory_fraction=None, chunk_size=1024):
+        """ Samples of the predicted distribution, always of shape (n, n_samples, n_outputs), physical units. """
         dist = self.predict_distribution(features, device, gpu_memory_fraction, chunk_size)
         with torch.random.fork_rng(devices=[]):
             if seed is not None:
                 torch.manual_seed(seed)
             samples = dist.sample((n_samples,)).permute(1, 0, 2).numpy()
-        out = samples * self.y_scaler.scale_ + self.y_scaler.mean_
-        return out[0] if out.shape[0] == 1 else out
+        return samples * self.y_scaler.scale_ + self.y_scaler.mean_
+
+    # ------------------------------------------------------------------ #
+    #  Exact quantities for evaluate_probabilistic                         #
+    # ------------------------------------------------------------------ #
+    @staticmethod
+    def _mixture_marginals(log_w, mu, L):
+        """ Weights (n, K), means and standard deviations (n, K, D) of the 1-D marginal mixtures. """
+        return np.exp(log_w), mu, np.sqrt((L ** 2).sum(-1))    # Sigma_jj = sum_l L_jl^2
+
+    @staticmethod
+    def _mixture_quantiles(w, mu, sd, probs, n_iter=70):
+        """ Marginal quantiles at the levels probs, shape (n, P, D), by vectorized bisection. """
+        from scipy.special import ndtr
+        p = np.asarray(probs, dtype=float)[None, :, None]                      # (1, P, 1)
+        lo = (mu - 12 * sd).min(1)[:, None, :].repeat(len(probs), 1)           # (n, P, D)
+        hi = (mu + 12 * sd).max(1)[:, None, :].repeat(len(probs), 1)
+        wk, muk, sdk = w[:, None, :, None], mu[:, None], sd[:, None]           # (n, 1, K, .)
+        for _ in range(n_iter):
+            mid = 0.5 * (lo + hi)
+            cdf = (wk * ndtr((mid[:, :, None, :] - muk) / sdk)).sum(2)
+            below = cdf < p
+            lo, hi = np.where(below, mid, lo), np.where(below, hi, mid)
+        return 0.5 * (lo + hi)
+
+    def _predictive_summary(self, features, Z, probs, n_samples, seed, device=None):
+        """ Exact CRPS, PIT, quantiles, joint density, mean and median of the mixture
+            (one network pass, float64); samples drawn from the same mixture. """
+        from scipy.special import ndtr
+        from .metrics import crps_gaussian_mixture
+        log_w, mu, L = self.mixture_parameters(features, device=device)
+        w, mu_m, sd = self._mixture_marginals(log_w, mu, L)
+        # per output: (n, D, K) layout for the 1-D mixtures
+        mu_t, sd_t = mu_m.transpose(0, 2, 1), sd.transpose(0, 2, 1)
+        crps = crps_gaussian_mixture(w[:, None, :], mu_t, sd_t, Z)
+        pit = (w[:, None, :] * ndtr((Z[:, :, None] - mu_t) / sd_t)).sum(-1)
+        quant = self._mixture_quantiles(w, mu_m, sd, np.append(probs, 0.5))
+        dist = torch.distributions.MixtureSameFamily(
+            torch.distributions.Categorical(logits=torch.as_tensor(log_w)),
+            torch.distributions.MultivariateNormal(torch.as_tensor(mu), scale_tril=torch.as_tensor(L)))
+        logpdf = dist.log_prob(torch.as_tensor(Z, dtype=torch.float64)).numpy()
+        with torch.random.fork_rng(devices=[]):
+            torch.manual_seed(seed)
+            samples = dist.sample((n_samples,)).permute(1, 0, 2).numpy()
+        return {'samples': samples, 'crps': crps, 'pit': pit, 'quantiles': quant[:, :-1], 'logpdf': logpdf,
+                'mean': (w[:, :, None] * mu_m).sum(1), 'median': quant[:, -1]}
 
 
     # ------------------------------------------------------------------ #
@@ -343,8 +393,18 @@ class MDN(ProbabilisticModel):
     #  Training                                                            #
     # ------------------------------------------------------------------ #
     def train(self, q, y, device='cpu', k_fold=None, split_type='shuffle', random_seed=1997, train_test_ratio=0.8,
-              **params):
+              refit_full=True, **params):
         """ Train the MDN model.
+
+            With refit_full=True (default) the final network uses ALL rows of q, y,
+            as TabPFN does, so the model types are compared on the same data:
+              1. a network is trained on train_test_ratio of the rows with early
+                 stopping on the rest; this only fixes the number of epochs E;
+              2. a fresh network is trained on all rows for exactly E epochs (same
+                 optimizer, lr, batch size), without validation.
+            The scalers are fitted on all rows. With refit_full=False the old
+            behaviour is kept (final network = the early-stopped one, fitted on
+            train_test_ratio of the rows).
 
             Parameters
             ----------
@@ -368,39 +428,15 @@ class MDN(ProbabilisticModel):
             train_test_ratio : float, optional
                 Fraction of the rows used for training; the rest is the validation
                 set for early stopping (default 0.8).
+            refit_full : bool, optional
+                Refit the final network on all rows for the early-stopped number of
+                epochs (default True, see above).
             **params : dict
                 Passed to MDNInner.train_and_validate, e.g. gpu_memory_fraction,
                 max_epoch, max_patience, batch_size, lr, verbose.
         """
-        self._check_finite(q, y)
-        q_train, q_val, y_train, y_val = self.train_test_split(q, y, train_test_ratio=train_test_ratio, random_seed=random_seed,
-                                                               split_type=split_type)
-        # Keep only the training part as data of the model (used e.g. as prior in plot_posterior);
-        # the validation rows are only needed for early stopping during this call.
-        self.samples, self.QoI = q_train, y_train
-
-        self.train_config = dict(params, device=str(device), split_type=split_type, random_seed=random_seed,
-                                 train_test_ratio=train_test_ratio)
-
-        self.q_scaler = StandardScaler().fit(q_train)
-        self.y_scaler = StandardScaler().fit(y_train)
-
-        q_train_tensor = torch.tensor(self.q_scaler.transform(q_train), dtype=torch.float32)
-        q_val_tensor = torch.tensor(self.q_scaler.transform(q_val), dtype=torch.float32)
-
-        y_train_tensor = torch.tensor(self.y_scaler.transform(y_train), dtype=torch.float32)
-        y_val_tensor = torch.tensor(self.y_scaler.transform(y_val), dtype=torch.float32)
-
-        print(f'----- Training started for \'MDN\' model -----')
-
-        if k_fold is not None:
-            self.cv_train_losses, self.cv_val_losses = self.cross_validation(
-                q_train_tensor, y_train_tensor, k_fold, random_seed=random_seed, device=device, **params)
-            self.model = self._build_inner()      # fresh network for the final fit
-
-        _, self.history = self.model.train_and_validate(q_train_tensor, y_train_tensor, q_val_tensor, y_val_tensor,
-                                                        device=device, **params)
-        print(f'----- Training ended for \'MDN\' model -----')
+        self._train_network('MDN', q, y, device, k_fold, split_type, random_seed, train_test_ratio, refit_full,
+                            params)
 
     def train_and_validate(self, xi_train, yt_train, xi_val, yt_val, **params):
         """ Fit a freshly initialized network on one cross-validation fold.
@@ -535,12 +571,17 @@ class MDN(ProbabilisticModel):
                 log_every : int, optional
                     With verbose, print every log_every epochs (default 10).
 
+                X_val, y_val may be None: then the network is trained for exactly
+                max_epoch epochs without validation (refit on all rows) and the
+                final state is kept.
+
                 Returns
                 -------
                 self
                     The trained network (best validation state), on the CPU.
                 dict
-                    History with keys 'epoch', 'train_loss', 'val_loss'.
+                    History with keys 'epoch', 'train_loss', 'val_loss' and
+                    'best_epoch' (epoch of the kept state).
             """
             self.batch_size = batch_size
 
@@ -548,7 +589,7 @@ class MDN(ProbabilisticModel):
             if optimizer.lower() not in optimizers:
                 raise ValueError(f"Unknown optimizer '{optimizer}'")
 
-            history = {"epoch": [], "train_loss": [], "val_loss": []}
+            history = {"epoch": [], "train_loss": [], "val_loss": [], "best_epoch": None}
             # The loop runs in its own method, so all its GPU tensors (batches, optimizer
             # state) are freed before use_device releases the GPU memory.
             with use_device(self, device, gpu_memory_fraction) as dev:
@@ -581,10 +622,15 @@ class MDN(ProbabilisticModel):
                     losses.append(loss.item())
                 scheduler.step()
 
+                train_loss = float(np.mean(losses))
+                if X_val is None:                   # refit: fixed number of epochs, no validation
+                    if self._refit_epoch_done(epoch, train_loss, history, verbose, log_every, max_epoch):
+                        best_state = self._cpu_state()
+                        continue
+                    break
                 self.eval()
                 with torch.no_grad():
                     val_loss = self._validation_loss(X_val, y_val, dev, val_batch_size)
-                train_loss = float(np.mean(losses))
 
                 history["epoch"].append(epoch)
                 history["train_loss"].append(train_loss)
@@ -605,6 +651,7 @@ class MDN(ProbabilisticModel):
 
                 if val_loss < best_val - min_delta:
                     best_val, best_state, bad_epochs = val_loss, self._cpu_state(), 0
+                    history["best_epoch"] = epoch
                 else:
                     bad_epochs += 1
                 if bad_epochs > max_patience:
@@ -612,6 +659,23 @@ class MDN(ProbabilisticModel):
                         print(f"Early stopping at epoch {epoch} (best val loss {best_val:.4f})")
                     break
             return best_state
+
+        @staticmethod
+        def _refit_epoch_done(epoch, train_loss, history, verbose, log_every, max_epoch):
+            """ Book-keeping of one refit epoch (no validation). False: stop (non-finite loss). """
+            if not np.isfinite(train_loss):
+                if epoch == 0:
+                    raise FloatingPointError("Training loss is not finite in the first refit epoch; try a "
+                                             "lower lr or check the data for NaN/inf.")
+                warnings.warn(f"Refit loss became non-finite at epoch {epoch}; keeping epoch {epoch - 1}.")
+                return False
+            history["epoch"].append(epoch)
+            history["train_loss"].append(train_loss)
+            history["val_loss"].append(np.nan)
+            history["best_epoch"] = epoch
+            if verbose and (epoch % log_every == 0 or epoch == max_epoch - 1):
+                print(f"refit epoch {epoch:4d} | train {train_loss:.4f}")
+            return True
 
         def _cpu_state(self):
             return {k: v.detach().to("cpu", copy=True) for k, v in self.state_dict().items()}

@@ -12,6 +12,7 @@ import numpy as np
 from .plotting_functions import posterior_plot
 from ..utils.weather_effect_subtraction import plot_effect_alert, plot_remained_effects_over_time
 from ..utils.reference_mapping import outlier_alert
+from . import metrics as M
 import os
 import pickle
 from sklearn.metrics import mean_squared_error
@@ -86,6 +87,45 @@ class ProbabilisticModel(ABC):
             None
         """
         pass
+
+    def _train_network(self, label, q, y, device, k_fold, split_type, random_seed, train_test_ratio, refit_full,
+                       params):
+        """ Shared training procedure of the torch models (MDN, CRPS), see MDN.train.
+
+            Stage 1: fit on train_test_ratio of the rows, early stopping on the rest
+            -> best epoch E. Stage 2 (refit_full): fresh network, all rows, E epochs.
+        """
+        self._check_finite(q, y)
+        q_fit, q_val, y_fit, y_val = self.train_test_split(q, y, train_test_ratio=train_test_ratio,
+                                                           random_seed=random_seed, split_type=split_type)
+        # Data kept by the model (e.g. prior samples of plot_posterior): the rows the
+        # final network was fitted on.
+        self.samples, self.QoI = (q, y) if refit_full else (q_fit, y_fit)
+        self.train_config = dict(params, device=str(device), split_type=split_type, random_seed=random_seed,
+                                 train_test_ratio=train_test_ratio, refit_full=refit_full)
+        self.q_scaler = StandardScaler().fit(self.samples)
+        self.y_scaler = StandardScaler().fit(self.QoI)
+        tq = lambda a: torch.tensor(self.q_scaler.transform(a), dtype=torch.float32)
+        ty = lambda a: torch.tensor(self.y_scaler.transform(a), dtype=torch.float32)
+
+        print(f"----- Training started for '{label}' model -----")
+        if k_fold is not None:
+            self.cv_train_losses, self.cv_val_losses = self.cross_validation(
+                tq(q_fit), ty(y_fit), k_fold, random_seed=random_seed, device=device, **params)
+            self.model = self._build_inner()      # fresh network for the final fit
+
+        _, history = self.model.train_and_validate(tq(q_fit), ty(y_fit), tq(q_val), ty(y_val), device=device,
+                                                   **params)
+        if refit_full:
+            epochs = history['best_epoch'] + 1
+            print(f"Refit on all {len(q)} rows for {epochs} epoch(s) (early-stopped epoch count)")
+            self.model = self._build_inner()
+            _, refit = self.model.train_and_validate(tq(q), ty(y), None, None, device=device,
+                                                     **dict(params, max_epoch=epochs))
+            history['refit_epochs'] = epochs
+            history['refit_train_loss'] = refit['train_loss']
+        self.history = history
+        print(f"----- Training ended for '{label}' model -----")
 
     def train_test_split(self, X_data, y_data, train_test_ratio=0.8, random_seed=1997, split_type='shuffle'):
         '''
@@ -846,6 +886,203 @@ class ProbabilisticModel(ABC):
 
         return [df_individual_metrics, model_eval_aggregated]
 
+    # ------------------------------------------------------------------ #
+    #  Probabilistic evaluation (comparison of model types)                #
+    # ------------------------------------------------------------------ #
+    # A subclass can override _predictive_summary to return exact quantities of
+    # its predictive distribution; everything it leaves out is estimated from
+    # self.sample(). All arrays are in the model's SCALED output space
+    # (self.y_scaler):
+    #     'samples'   (n, M, D)  joint samples
+    #     'crps'      (n, D)     CRPS of every output
+    #     'pit'       (n, D)     F_j(z_j | x)
+    #     'quantiles' (n, P, D)  marginal quantiles at the levels `probs`
+    #     'logpdf'    (n,)       joint log density (no density -> leave it out)
+    #     'mean', 'median' (n, D)
+
+    def _predictive_summary(self, features, Z, probs, n_samples, seed, device=None):
+        return {}
+
+    def _output_array(self, y, what):
+        """ Outputs as an array with the columns of self.output_names. """
+        names = list(self.output_names)
+        if isinstance(y, pd.Series):
+            y = y.to_frame()
+        if isinstance(y, pd.DataFrame):
+            if set(names) <= set(y.columns):
+                return y[names].to_numpy(dtype=float)
+            if y.shape[1] != len(names):
+                raise ValueError(f"{what} must have the columns {names}")
+            return y.to_numpy(dtype=float)
+        a = np.asarray(y, dtype=float)
+        a = a.reshape(-1, 1) if a.ndim == 1 else a
+        if a.shape[1] != len(names):
+            raise ValueError(f"{what} has {a.shape[1]} columns, the model has {len(names)} outputs")
+        return a
+
+    def evaluate_probabilistic(self, X_test, y_test, y_train, levels=(0.5, 0.8, 0.9, 0.95, 0.99), n_samples=5000,
+                               seed=0, chunk_size=512, variogram_p=0.5, conf=0.95, device=None, verbose=False):
+        """ Evaluate the predictive distribution on a test set with proper scores.
+
+            Works for every model type and direction (forward: X = parameters,
+            y = QoIs; inverse: X = QoIs, y = parameters). Exact quantities are used
+            where the model provides them (MDN: all; TabPFN: all, with a Gaussian
+            copula for the dependence; CRPS model: none, everything from samples).
+
+            Units: all '_norm' scores use outputs divided by the std of y_train
+            (ddof=0). Give every compared model the SAME y_train, then the numbers
+            are directly comparable between models and between outputs.
+
+            Parameters
+            ----------
+            X_test : pd.DataFrame or array, shape (n, n_inputs)
+            y_test : pd.DataFrame or array, shape (n, D)
+            y_train : pd.DataFrame or array
+                Training outputs: normalization and climatological reference.
+            levels : tuple of float
+                Nominal levels of the central prediction intervals.
+            n_samples : int
+                Samples per test row for the sample-based scores (default 5000).
+            seed : int
+                Seed of the samples (chunk k uses seed + first row of the chunk).
+            chunk_size : int
+                Test rows per pass (memory ~ chunk_size * n_samples * D). TabPFN
+                re-reads its whole context on every pass: use a large chunk there.
+            variogram_p : float
+                Order of the variogram score (default 0.5).
+            conf : float
+                Confidence of the Clopper-Pearson intervals of the coverages.
+            device : str, optional
+                Device of the network passes (default: the model's predict device).
+            verbose : bool
+                Print the summary and the per-output table.
+
+            Returns
+            -------
+            dict with
+                'summary'    : dict of headline numbers (mean over outputs / rows)
+                    CRPS_norm, CRPSS, ES_norm, VS_norm, NLL_norm, NRMSE, NMAE,
+                    cov_<L>, width_norm_<L>, n_test, exact_<quantity>
+                'per_output' : pd.DataFrame, one row per output
+                'coverage'   : pd.DataFrame, rows (output, level): coverage, CP interval, widths
+                'rows'       : pd.DataFrame, per-test-row scores for paired comparisons
+                               (CRPS_norm, ES_norm, VS_norm, NLL_norm, SE_norm, AE_norm)
+                'crps_rows'  : pd.DataFrame (n, D), per-row normalized CRPS of every output
+                'pit'        : pd.DataFrame (n, D), PIT values (histogram: calibration)
+        """
+        if not hasattr(self, 'y_scaler'):
+            raise RuntimeError("The model is not trained yet.")
+        names = list(self.output_names)
+        Y = self._output_array(y_test, 'y_test')
+        Ytr = self._output_array(y_train, 'y_train')
+        n, D = Y.shape
+        if len(X_test) != n:
+            raise ValueError(f"X_test has {len(X_test)} rows, y_test has {n}")
+        index = y_test.index if isinstance(y_test, (pd.DataFrame, pd.Series)) else pd.RangeIndex(n)
+        self._check_finite(X_test, Y)
+
+        mu_tr, sd_tr = Ytr.mean(0), Ytr.std(0)
+        if np.any(sd_tr == 0):
+            raise ValueError(f"Constant output(s) in y_train: {[c for c, s in zip(names, sd_tr) if s == 0]}")
+        m_mean, m_scale = np.asarray(self.y_scaler.mean_, float), np.asarray(self.y_scaler.scale_, float)
+        to_norm = lambda z: (z * m_scale + m_mean - mu_tr) / sd_tr        # model-scaled -> normalized
+        Z = (Y - m_mean) / m_scale
+        Yn = (Y - mu_tr) / sd_tr
+
+        levels = tuple(float(L) for L in levels)
+        probs = np.array(sorted({p for L in levels for p in (0.5 * (1 - L), 0.5 * (1 + L))}))
+
+        keys = ('crps', 'pit', 'quantiles', 'mean', 'median', 'es', 'vs', 'logpdf')
+        acc = {k: [] for k in keys}
+        exact = {}
+        for start in range(0, n, chunk_size):
+            sl = slice(start, start + chunk_size)
+            Xc = X_test.iloc[sl] if isinstance(X_test, pd.DataFrame) else np.asarray(X_test)[sl]
+            Zc = Z[sl]
+            ex = self._predictive_summary(Xc, Zc, probs, n_samples, seed + start, device=device)
+            for k in ('samples', 'crps', 'pit', 'quantiles', 'logpdf', 'mean', 'median'):
+                exact[k] = exact.get(k, True) and k in ex
+            S = ex.get('samples')
+            if S is None:
+                S = (np.asarray(self.sample(Xc, n_samples=n_samples, seed=seed + start, device=device))
+                     - m_mean) / m_scale
+            S = np.asarray(S, dtype=float)
+            acc['crps'].append(ex['crps'] if 'crps' in ex else M.crps_samples(S, Zc, axis=1))
+            acc['pit'].append(ex['pit'] if 'pit' in ex else M.pit_from_samples(S, Zc))
+            acc['quantiles'].append(ex['quantiles'] if 'quantiles' in ex
+                                    else np.moveaxis(np.quantile(S, probs, axis=1), 0, 1))
+            acc['mean'].append(ex['mean'] if 'mean' in ex else S.mean(1))
+            acc['median'].append(ex['median'] if 'median' in ex else np.median(S, axis=1))
+            acc['logpdf'].append(ex['logpdf'] if 'logpdf' in ex else np.full(len(Zc), np.nan))
+            Sn = to_norm(S)
+            acc['es'].append(M.energy_score(Sn, Yn[sl]))
+            acc['vs'].append(M.variogram_score(Sn, Yn[sl], p=variogram_p) if D > 1 else np.full(len(Zc), np.nan))
+            del S, Sn
+        res = {k: np.concatenate(v) for k, v in acc.items()}
+
+        # ---- conversions to physical / normalized units ----
+        crps_norm = res['crps'] * m_scale / sd_tr                          # (n, D)
+        quant = res['quantiles'] * m_scale + m_mean                        # (n, P, D) physical
+        mean_pred = res['mean'] * m_scale + m_mean
+        median_pred = res['median'] * m_scale + m_mean
+        nll_norm = -(res['logpdf'] - np.log(m_scale).sum() + np.log(sd_tr).sum())
+        pit = res['pit']
+        crps_clim = np.stack([M.crps_climatology(Ytr[:, j], Y[:, j]) for j in range(D)], 1) / sd_tr
+
+        # ---- per output ----
+        err_mean, err_med = mean_pred - Y, median_pred - Y
+        per = pd.DataFrame(index=pd.Index(names, name='Output_Name'))
+        per['CRPS'] = crps_norm.mean(0) * sd_tr
+        per['CRPS_norm'] = crps_norm.mean(0)
+        per['CRPSS'] = 1.0 - crps_norm.mean(0) / crps_clim.mean(0)
+        per['RMSE'] = np.sqrt((err_mean ** 2).mean(0))
+        per['NRMSE'] = per['RMSE'] / sd_tr
+        per['MAE'] = np.abs(err_med).mean(0)
+        per['NMAE'] = per['MAE'] / sd_tr
+        per['Pearson'] = [np.corrcoef(Y[:, j], mean_pred[:, j])[0, 1] if np.std(mean_pred[:, j]) > 0 else np.nan
+                          for j in range(D)]
+        cov_rows = []
+        for L in levels:
+            inside = M.inside_central_interval(pit, L)                     # (n, D)
+            k = inside.sum(0)
+            lo, hi = M.clopper_pearson(k, n, conf)
+            width = quant[:, np.searchsorted(probs, 0.5 * (1 + L))] - quant[:, np.searchsorted(probs, 0.5 * (1 - L))]
+            tag = f'{100 * L:g}'
+            per[f'cov_{tag}'] = k / n
+            per[f'width_{tag}'] = width.mean(0)
+            per[f'width_norm_{tag}'] = width.mean(0) / sd_tr
+            for j, name in enumerate(names):
+                cov_rows.append(dict(output=name, level=L, coverage=k[j] / n, ci_low=lo[j], ci_high=hi[j],
+                                     width=width[:, j].mean(), width_norm=width[:, j].mean() / sd_tr[j]))
+        coverage = pd.DataFrame(cov_rows).set_index(['output', 'level'])
+
+        # ---- per row (for paired comparisons) ----
+        rows = pd.DataFrame({'CRPS_norm': crps_norm.mean(1), 'ES_norm': res['es'], 'VS_norm': res['vs'],
+                             'NLL_norm': nll_norm, 'SE_norm': ((err_mean / sd_tr) ** 2).mean(1),
+                             'AE_norm': np.abs(err_med / sd_tr).mean(1)}, index=index)
+
+        summary = {'CRPS_norm': float(crps_norm.mean()), 'CRPSS': float(per['CRPSS'].mean()),
+                   'ES_norm': float(res['es'].mean()),
+                   'VS_norm': float(res['vs'].mean()) if D > 1 else np.nan,
+                   'NLL_norm': float(nll_norm.mean()),
+                   'NRMSE': float(per['NRMSE'].mean()), 'NMAE': float(per['NMAE'].mean())}
+        for L in levels:
+            tag = f'{100 * L:g}'
+            summary[f'cov_{tag}'] = float(per[f'cov_{tag}'].mean())
+            summary[f'width_norm_{tag}'] = float(per[f'width_norm_{tag}'].mean())
+        summary['n_test'] = n
+        summary.update({f'exact_{k}': bool(v) for k, v in exact.items() if k != 'samples'})
+
+        if verbose:
+            print(f"\n--- Probabilistic evaluation of {type(self).__name__} ({n} test rows) ---")
+            for key, value in summary.items():
+                print(f"{key}: {value:.4f}" if isinstance(value, float) else f"{key}: {value}")
+            print(per.round(4))
+
+        return {'summary': summary, 'per_output': per, 'coverage': coverage, 'rows': rows,
+                'crps_rows': pd.DataFrame(crps_norm, index=index, columns=names),
+                'pit': pd.DataFrame(pit, index=index, columns=names)}
+
 
 
     def __getstate__(self):
@@ -1029,7 +1266,7 @@ class ProbabilisticModel(ABC):
             Directory path to save the file (default is None).
         format : {'pickle', 'pt'}, optional
             'pickle' (default): the whole object with all its data (training data,
-                Q, history) as a '.sm' file. Load with load_model(file, trusted=True).
+                Q, history) as a '.pm' file. Load with load_model(file, trusted=True).
             'pt': torch models (MDN, CRPS) only. Weights, scalers and settings, no
                 training data and no Q; safe to load from untrusted sources.
                 Load with load_model(file, Q).
@@ -1040,7 +1277,7 @@ class ProbabilisticModel(ABC):
             If name is provided, saves the model to a file. Otherwise, returns a byte stream.
         '''
         if format == 'pickle':
-            data, extension = pickle.dumps(self), '.sm'
+            data, extension = pickle.dumps(self), '.pm'
         elif format == 'pt':
             try:
                 self._config()

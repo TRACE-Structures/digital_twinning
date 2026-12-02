@@ -8,24 +8,47 @@ from sklearn.model_selection import KFold
 from sklearn.preprocessing import StandardScaler
 
 
-def bar_icdf(criterion, logits, p):
-    """ Per-row inverse CDF of a TabPFN FullSupportBarDistribution.
+def bar_icdf_grid(criterion, logits, p):
+    """ Quantiles of a TabPFN FullSupportBarDistribution for several levels per row.
 
-        Same as criterion.icdf (half-normal tails included), but p holds one
-        probability per row, shape (n,).
+        Same as criterion.icdf (half-normal tails included), vectorized.
+
+        Parameters
+        ----------
+        logits : torch.Tensor, shape (n, num_bars)
+        p : array-like, shape (T,) (same levels for all rows) or (n, T)
+
+        Returns
+        -------
+        torch.Tensor, shape (n, T)
     """
     p = torch.as_tensor(p, dtype=logits.dtype, device=logits.device).clamp(1e-12, 1 - 1e-12)
+    if p.ndim == 1:
+        p = p.expand(logits.shape[0], -1)
+    p = p.contiguous()
     probs = logits.softmax(-1)
     cum = torch.cumsum(probs, -1)
-    idx = torch.searchsorted(cum, p[:, None]).squeeze(-1).clamp(0, criterion.num_bars - 1)
-    before = torch.cat((torch.zeros_like(cum[:, :1]), cum[:, :-1]), -1).gather(-1, idx[:, None]).squeeze(-1)
-    cond = ((p - before) / probs.gather(-1, idx[:, None]).squeeze(-1)).clamp(0.0, 1.0)
+    idx = torch.searchsorted(cum, p).clamp(0, criterion.num_bars - 1)                  # (n, T)
+    before = torch.cat((torch.zeros_like(cum[:, :1]), cum[:, :-1]), -1).gather(-1, idx)
+    cond = ((p - before) / probs.gather(-1, idx).clamp_min(1e-30)).clamp(0.0, 1.0)
     widths, borders = criterion.bucket_widths, criterion.borders
     values = borders[idx] + widths[idx] * cond
     left = criterion.halfnormal_with_p_weight_before(widths[0])
     right = criterion.halfnormal_with_p_weight_before(widths[-1])
     values = torch.where(idx == 0, borders[1] - left.icdf(1.0 - cond), values)
     return torch.where(idx == criterion.num_bars - 1, borders[-2] + right.icdf(cond), values)
+
+
+def bar_icdf(criterion, logits, p):
+    """ Per-row inverse CDF: p holds one probability per row, shape (n,). """
+    p = torch.as_tensor(p, dtype=logits.dtype, device=logits.device)
+    return bar_icdf_grid(criterion, logits, p[:, None])[:, 0]
+
+
+def bar_logpdf(criterion, logits, y):
+    """ Log density of every row at y, shape (n,) (criterion's forward is the NLL). """
+    with torch.no_grad():
+        return -criterion(logits, torch.as_tensor(y, dtype=logits.dtype).reshape(-1))
 
 
 class TabPFN(ProbabilisticModel):
@@ -201,9 +224,38 @@ class TabPFN(ProbabilisticModel):
         out = np.empty((n, n_samples, D))
         for j in range(D):
             logits, crit = self._full(self.regressors, j, X, device)
-            rep = logits.repeat_interleave(n_samples, dim=0)
-            out[:, :, j] = bar_icdf(crit, rep, u[:, :, j].ravel()).numpy().reshape(n, n_samples)
+            out[:, :, j] = bar_icdf_grid(crit, logits, u[:, :, j]).numpy()
         return out * self.y_scaler.scale_ + self.y_scaler.mean_
+
+    def _predictive_summary(self, features, Z, probs, n_samples, seed, device=None, n_crps_levels=1000, eps=1e-12):
+        """ Exact quantities of the bar distributions (one TabPFN pass per output):
+            CRPS by the quantile integral on n_crps_levels levels, PIT, quantiles, mean,
+            median, and the joint density = product of the marginal densities times
+            the Gaussian copula density. Samples use the copula, as in sample(). """
+        from .metrics import crps_quantiles, midpoint_levels, gaussian_copula_logpdf
+        X = self.q_scaler.transform(features)
+        n, D = X.shape[0], len(self.output_names)
+        taus = midpoint_levels(n_crps_levels)
+        rng = np.random.default_rng(seed)
+        A = np.linalg.cholesky(self.copula_corr + 1e-10 * np.eye(D))
+        u_s = ndtr(rng.standard_normal((n, n_samples, D)) @ A.T)
+        out = {k: np.empty((n, D)) for k in ('crps', 'pit', 'mean', 'median')}
+        out['quantiles'] = np.empty((n, len(probs), D))
+        out['samples'] = np.empty((n, n_samples, D))
+        log_marg = np.zeros(n)
+        for j in range(D):
+            logits, crit = self._full(self.regressors, j, X, device)
+            y = torch.as_tensor(Z[:, j:j + 1], dtype=logits.dtype)
+            out['crps'][:, j] = crps_quantiles(bar_icdf_grid(crit, logits, taus).double().numpy(), taus, Z[:, j])
+            out['pit'][:, j] = crit.cdf(logits, y)[:, 0].double().numpy()
+            out['quantiles'][:, :, j] = bar_icdf_grid(crit, logits, probs).numpy()
+            out['mean'][:, j] = crit.mean(logits).numpy()
+            out['median'][:, j] = crit.median(logits).numpy()
+            out['samples'][:, :, j] = bar_icdf_grid(crit, logits, u_s[:, :, j]).numpy()
+            log_marg += bar_logpdf(crit, logits, Z[:, j]).double().numpy()
+        z = ndtri(np.clip(out['pit'], eps, 1 - eps))
+        out['logpdf'] = log_marg + (gaussian_copula_logpdf(z, self.copula_corr + 1e-10 * np.eye(D)) if D > 1 else 0.0)
+        return out
 
     def inference(self, features, n_samples=2000, seed=None, device=None):
         out = self.sample(features, n_samples=n_samples, seed=seed, device=device)
