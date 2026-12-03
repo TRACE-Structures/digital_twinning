@@ -233,6 +233,13 @@ class CRPS(ProbabilisticModel):
                                               gpu_memory_fraction)).numpy()
         return z * self.y_scaler.scale_ + self.y_scaler.mean_
 
+    def _predictive(self, features, n_samples, seed, device=None, chunk_size=256, gpu_memory_fraction=None):
+        """ Sample mean (n, D) and the samples it was computed from (n, n_samples, D), physical
+            units (see ProbabilisticModel.predictive). No explicit density, so no exact mean. """
+        samples = self.sample(features, n_samples=n_samples, seed=seed, chunk_size=chunk_size, device=device,
+                              gpu_memory_fraction=gpu_memory_fraction)
+        return samples.mean(axis=1), samples
+
     def inference(self, features, n_samples=2000, seed=None, chunk_size=256, device=None, gpu_memory_fraction=None):
         """ Draw samples from the predictive distribution.
 

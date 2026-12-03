@@ -17,7 +17,7 @@ from scipy.special import ndtr
 REFERENCE_COLOR = '#2a78d6'
 MONITORING_COLOR = '#eb6834'
 CRITICAL_COLOR = '#d03b3b'
-WARNING_COLOR = '#fab219'
+WARNING_COLOR = '#fab219' 
 SURFACE = '#fcfcfb'
 INK = '#0b0b0b'
 INK_SECONDARY = '#52514e'

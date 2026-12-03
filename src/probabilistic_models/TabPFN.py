@@ -1,4 +1,5 @@
 from .ProbabilisticModel import ProbabilisticModel
+import copy
 import numpy as np
 import pandas as pd
 import torch
@@ -113,7 +114,13 @@ class TabPFN(ProbabilisticModel):
         return regressors
 
     def _full(self, regressors, j, X, device=None):
-        """ (logits, criterion) of output j in the scaled output space, on the CPU. """
+        """ (logits, criterion) of output j in the scaled output space, on the CPU, in float64.
+
+            float64: in float32, probabilities within ~6e-8 of 1 round to 1, so the
+            right tail of icdf gives inf and the eps clipping of the CDF (1 - 1e-12)
+            has no effect. The criterion is the regressor's own object, so it is
+            copied before the cast instead of being changed in place.
+        """
         device = device or getattr(self, 'predict_device', 'cpu')
         reg = regressors[j]
         try:
@@ -123,8 +130,8 @@ class TabPFN(ProbabilisticModel):
             reg.to('cpu')
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
-        criterion = out['criterion'].to('cpu')
-        logits = torch.as_tensor(out['logits']).to('cpu', criterion.borders.dtype)
+        criterion = copy.deepcopy(out['criterion']).to('cpu', torch.float64)
+        logits = torch.as_tensor(out['logits']).to('cpu', torch.float64)
         if logits.shape[-1] != criterion.num_bars:
             raise ValueError(f"Output '{self.output_names[j]}' is constant in the training data; remove it.")
         return logits, criterion
@@ -167,6 +174,7 @@ class TabPFN(ProbabilisticModel):
         if k_fold < 2:
             raise ValueError("k_fold must be at least 2 (out-of-fold scores for the copula).")
         self._check_finite(q, y)
+        self.clear_predictive_cache()
         self.samples, self.QoI = q, y
         self.q_scaler = StandardScaler().fit(q)
         self.y_scaler = StandardScaler().fit(y)
@@ -216,16 +224,24 @@ class TabPFN(ProbabilisticModel):
 
     def sample(self, features, n_samples=2000, seed=None, device=None):
         """ Joint samples (marginals from TabPFN, dependence from the copula), shape (n, n_samples, D). """
+        return self._predictive(features, n_samples, seed, device=device)[1]
+
+    def _predictive(self, features, n_samples, seed, device=None):
+        """ Mean (n, D) and joint samples (n, n_samples, D), physical units, from ONE
+            TabPFN pass per output (predict + sample would need two); see
+            ProbabilisticModel.predictive. Marginals from TabPFN, dependence from the copula. """
         X = self.q_scaler.transform(features)
         n, D = X.shape[0], len(self.output_names)
         rng = np.random.default_rng(seed)
         A = np.linalg.cholesky(self.copula_corr + 1e-10 * np.eye(D))
         u = ndtr(rng.standard_normal((n, n_samples, D)) @ A.T)
-        out = np.empty((n, n_samples, D))
+        mean, out = np.empty((n, D)), np.empty((n, n_samples, D))
         for j in range(D):
             logits, crit = self._full(self.regressors, j, X, device)
+            mean[:, j] = crit.mean(logits).numpy()
             out[:, :, j] = bar_icdf_grid(crit, logits, u[:, :, j]).numpy()
-        return out * self.y_scaler.scale_ + self.y_scaler.mean_
+        scale, shift = self.y_scaler.scale_, self.y_scaler.mean_
+        return mean * scale + shift, out * scale + shift
 
     def _predictive_summary(self, features, Z, probs, n_samples, seed, device=None, n_crps_levels=1000, eps=1e-12):
         """ Exact quantities of the bar distributions (one TabPFN pass per output):

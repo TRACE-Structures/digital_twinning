@@ -240,6 +240,18 @@ class MDN(ProbabilisticModel):
             samples = dist.sample((n_samples,)).permute(1, 0, 2).numpy()
         return samples * self.y_scaler.scale_ + self.y_scaler.mean_
 
+    def _predictive(self, features, n_samples, seed, device=None, gpu_memory_fraction=None, chunk_size=1024):
+        """ Exact mixture mean (n, D) and samples (n, n_samples, D), physical units, from one
+            network pass (see ProbabilisticModel.predictive). The samples equal those of
+            sample() with the same seed. """
+        dist = self.predict_distribution(features, device, gpu_memory_fraction, chunk_size)
+        with torch.random.fork_rng(devices=[]):
+            if seed is not None:
+                torch.manual_seed(seed)
+            samples = dist.sample((n_samples,)).permute(1, 0, 2).numpy()
+        scale, shift = self.y_scaler.scale_, self.y_scaler.mean_
+        return dist.mean.numpy() * scale + shift, samples * scale + shift
+
     # ------------------------------------------------------------------ #
     #  Exact quantities for evaluate_probabilistic                         #
     # ------------------------------------------------------------------ #

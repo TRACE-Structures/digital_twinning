@@ -13,6 +13,8 @@ from .plotting_functions import posterior_plot
 from ..utils.weather_effect_subtraction import plot_effect_alert, plot_remained_effects_over_time
 from ..utils.reference_mapping import outlier_alert
 from . import metrics as M
+from . import sample_metrics as SM
+from collections import OrderedDict
 import os
 import pickle
 from sklearn.metrics import mean_squared_error
@@ -96,6 +98,7 @@ class ProbabilisticModel(ABC):
             -> best epoch E. Stage 2 (refit_full): fresh network, all rows, E epochs.
         """
         self._check_finite(q, y)
+        self.clear_predictive_cache()
         q_fit, q_val, y_fit, y_val = self.train_test_split(q, y, train_test_ratio=train_test_ratio,
                                                            random_seed=random_seed, split_type=split_type)
         # Data kept by the model (e.g. prior samples of plot_posterior): the rows the
@@ -903,6 +906,182 @@ class ProbabilisticModel(ABC):
     def _predictive_summary(self, features, Z, probs, n_samples, seed, device=None):
         return {}
 
+    # ------------------------------------------------------------------ #
+    #  Predictive mean and draws (shared entry point, cached)              #
+    # ------------------------------------------------------------------ #
+    # Subclasses implement _predictive(features, n_samples, seed, device, **options)
+    # -> (mean (n, D), samples (n, n_samples, D)) in physical units; features is
+    # already a DataFrame with the columns of q_scaler.
+    predictive_cache_size = 4
+
+    def _predictive(self, features, n_samples, seed, device=None, **options):
+        """ Default: the model's mean point estimate and self.sample(). """
+        return (self.predict(features, point='mean', device=device),
+                self.sample(features, n_samples=n_samples, seed=seed, device=device, **options))
+
+    def _input_frame(self, features):
+        """ Inputs as a DataFrame with the columns (and column order) the q_scaler was fitted on. """
+        columns = getattr(self.q_scaler, 'feature_names_in_', None)
+        columns = list(self.input_names) if columns is None else [str(c) for c in columns]
+        if isinstance(features, pd.Series):
+            features = features.to_frame().T
+        if isinstance(features, pd.DataFrame):
+            missing = [c for c in columns if c not in features.columns]
+            if missing:
+                raise ValueError(f"features has no column(s) {missing}")
+            return features[columns].astype(float)
+        values = np.asarray(features, dtype=float)
+        values = values.reshape(1, -1) if values.ndim == 1 else values
+        if values.shape[1] != len(columns):
+            raise ValueError(f"features has {values.shape[1]} columns, the model has {len(columns)} inputs {columns}")
+        return pd.DataFrame(values, columns=columns)
+
+    def clear_predictive_cache(self):
+        self._predictive_cache = OrderedDict()
+
+    def predictive(self, features, n_samples=2000, seed=1997, device=None, cache=True, **options):
+        """ Predictive mean and joint draws of every input row, in physical units.
+
+            Parameters
+            ----------
+            features : pd.DataFrame or array-like, shape (n, n_inputs)
+                Raw (physical) inputs; an array gets the training column names.
+            n_samples : int
+                Draws per row (default 2000).
+            seed : int or None
+                Seed of the draws (default 1997). With None the draws are not
+                reproducible and never cached.
+            device : str, optional
+                Device of the network / TabPFN passes (default: the model's predict device).
+            cache : bool
+                Keep the last predictive_cache_size results (default True), since
+                plots and metrics ask for the same rows repeatedly and a TabPFN pass
+                re-reads its whole context. Training clears the cache; it is not
+                pickled. Cached arrays are read-only.
+            **options :
+                Model-specific settings, e.g. chunk_size, gpu_memory_fraction (MDN, CRPS).
+
+            Returns
+            -------
+            mean : np.ndarray, shape (n, D)
+                MDN, TabPFN: exact mean of the predictive distribution;
+                CRPS: mean of the returned draws.
+            samples : np.ndarray, shape (n, n_samples, D)
+        """
+        if not hasattr(self, 'q_scaler'):
+            raise RuntimeError("The model is not trained yet.")
+        X = self._input_frame(features)
+        if not cache or seed is None or not self.predictive_cache_size:
+            return self._predictive(X, n_samples, seed, device=device, **options)
+        key = (X.shape, X.to_numpy().tobytes(), n_samples, seed, str(device), tuple(sorted(options.items())))
+        store = getattr(self, '_predictive_cache', None)
+        if store is None:
+            store = self._predictive_cache = OrderedDict()
+        if key in store:
+            store.move_to_end(key)
+            return store[key]
+        result = tuple(np.asarray(a, dtype=float) for a in self._predictive(X, n_samples, seed, device=device,
+                                                                            **options))
+        for a in result:
+            a.setflags(write=False)
+        store[key] = result
+        while len(store) > self.predictive_cache_size:
+            store.popitem(last=False)
+        return result
+
+    # ------------------------------------------------------------------ #
+    #  Sample-based metrics (sample_metrics.py) and model comparison       #
+    # ------------------------------------------------------------------ #
+    def evaluate_samples(self, X, y, n_samples=2000, seed=1997, level=0.95, chunk_size=None, device=None,
+                         cache=True, **options):
+        """ MAE, RMSE, CRPS, NLL, coverage and MPIW of every output, from predictive draws.
+
+            Same numbers for every model type: all metrics are computed from the
+            draws of predictive() with the functions of sample_metrics.py (no exact
+            quantities), in physical units.
+
+            Parameters
+            ----------
+            X : pd.DataFrame or array, shape (n, n_inputs)
+            y : pd.DataFrame or array, shape (n, D); columns matched by name if possible.
+            n_samples, seed, device, cache, **options :
+                See predictive().
+            level : float
+                Level of the central interval (coverage, MPIW), default 0.95.
+            chunk_size : int, optional
+                Rows per predictive() call (default None: all at once, ~ n * n_samples * D
+                floats in memory). Chunk k uses seed + its first row, and the results
+                are combined exactly (weighted means; RMSE through its square).
+
+            Returns
+            -------
+            pd.DataFrame, index 'output', columns MAE, RMSE, CRPS, NLL,
+            'coverage <level>', 'MPIW <level>'.
+        """
+        names = list(self.output_names)
+        Y = self._output_array(y, 'y')
+        if len(X) != len(Y):
+            raise ValueError(f"X has {len(X)} rows, y has {len(Y)}")
+        self._check_finite(X, Y)
+        n = len(Y)
+        step = n if chunk_size is None else int(chunk_size)
+        cov, width = f'coverage {level:.0%}', f'MPIW {level:.0%}'
+        totals = {c: np.zeros(len(names)) for c in ('MAE', 'MSE', 'CRPS', 'NLL', cov, width)}
+        X_arr = X if isinstance(X, pd.DataFrame) else np.asarray(X)
+        for start in range(0, n, step):
+            sl = slice(start, start + step)
+            Xc = X_arr.iloc[sl] if isinstance(X_arr, pd.DataFrame) else X_arr[sl]
+            _, draws = self.predictive(Xc, n_samples=n_samples, seed=None if seed is None else seed + start,
+                                       device=device, cache=cache, **options)
+            w = len(Y[sl]) / n
+            for d in range(len(names)):
+                samples, y_d = draws[:, :, d].T, Y[sl, d]          # (S, N_chunk), (N_chunk,)
+                totals['MAE'][d] += w * SM.mae(samples, y_d)
+                totals['MSE'][d] += w * SM.rmse(samples, y_d) ** 2
+                totals['CRPS'][d] += w * SM.crps(samples, y_d)
+                totals['NLL'][d] += w * SM.nll(samples, y_d)
+                totals[cov][d] += w * SM.coverage(samples, y_d, level)
+                totals[width][d] += w * SM.mpiw(samples, level)
+        table = pd.DataFrame(totals, index=pd.Index(names, name='output'))
+        table.insert(1, 'RMSE', np.sqrt(table.pop('MSE')))
+        return table
+
+    @staticmethod
+    def compare_models(models, splits, n_samples=2000, seed=1997, level=0.95, **kwargs):
+        """ evaluate_samples of every model on every split, in one table.
+
+            Parameters
+            ----------
+            models : dict
+                label -> trained model (MDN, CRPS, TabPFN, ...), all with the same outputs.
+            splits : dict
+                split name -> (X, y); the dict order fixes the order of the splits.
+            n_samples, seed, level, **kwargs :
+                Passed to evaluate_samples (e.g. chunk_size, device, cache).
+
+            Returns
+            -------
+            pd.DataFrame indexed by (output, split, model), sorted by output and split.
+            Show it with ProbabilisticModel.style_metrics(table, level).
+        """
+        outputs = {label: list(m.output_names) for label, m in models.items()}
+        if len({tuple(o) for o in outputs.values()}) > 1:
+            raise ValueError(f"The models have different outputs: {outputs}")
+        frames = []
+        for label, model in models.items():
+            for split, (X_s, y_s) in splits.items():
+                t = model.evaluate_samples(X_s, y_s, n_samples=n_samples, seed=seed, level=level, **kwargs)
+                frames.append(t.reset_index().assign(split=split, model=label))
+        table = pd.concat(frames, ignore_index=True)
+        table['split'] = pd.Categorical(table['split'], categories=list(splits), ordered=True)
+        return table.sort_values(['output', 'split'], kind='stable').set_index(['output', 'split', 'model'])
+
+    @staticmethod
+    def style_metrics(table, level=0.95):
+        """ Formatted view of a compare_models table (for notebooks). """
+        return table.style.format({'MAE': '{:.4f}', 'RMSE': '{:.4f}', 'CRPS': '{:.4f}', 'NLL': '{:.3f}',
+                                   f'coverage {level:.0%}': '{:.1%}', f'MPIW {level:.0%}': '{:.4f}'})
+
     def _output_array(self, y, what):
         """ Outputs as an array with the columns of self.output_names. """
         names = list(self.output_names)
@@ -1100,7 +1279,7 @@ class ProbabilisticModel(ABC):
         state = self.__dict__.copy()
         
         # Remove large training data attributes before pickling
-        for attr in ['X_train', 'y_train', 'X_test', 'y_test']:
+        for attr in ['X_train', 'y_train', 'X_test', 'y_test', '_predictive_cache']:
             if attr in state:
                 del state[attr]
         
