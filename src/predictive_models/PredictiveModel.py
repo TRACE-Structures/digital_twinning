@@ -6,7 +6,7 @@ from sklearn.model_selection import train_test_split, KFold
 import numpy as np
 import pandas as pd
 from .plotting_functions import plot_shap_single_waterfall, plot_shap_multiple_waterfalls, plot_shap_beeswarm, plot_effects, plot_sobol_sensitivity
-from ..utils.weather_effect_subtraction import plot_effect_alert, plot_remained_effects_over_time
+from ..utils.weather_effect_subtraction import plot_effect_alert, plot_remained_effects_over_time, time_values, with_time_index
 from ..utils.reference_mapping import reference_scores, outlier_alert
 import io
 import os
@@ -696,29 +696,81 @@ class PredictiveModel(ABC):
         return (fig, res['alert'], remained_mon, res['error_ratio'], res['problematic_rows'],
                 res['reference_statistics'], res['monitoring_statistics'])
 
-    async def plot_remained_effects_over_time(self, X_train, y_train, q, QoI, subtracted_params, outputs=None,
-                                              band=(0.01, 0.99), ratio=0.05, silent=False):
+    async def get_remained_effects(self, X_train, y_train, q, QoI, subtracted_params, silent=False, time=None,
+                                   reference_time=None):
         '''
-        Remained effects of the monitoring data over time, in physical units, against
-        the band of the reference remained effects (see
-        plotting_functions.plot_remained_effects_over_time).
+        Subtracts the effects of specified parameters (SHAP) from the reference and the
+        monitoring data (see subtract_effects).
 
         Parameters:
         -----------
-        X_train, y_train, q, QoI, subtracted_params :
-            As in plot_subtract_effects_and_alert.
+        X_train, y_train : pd.DataFrame
+            Healthy reference inputs and outputs (preferably held-out data).
+        q, QoI : pd.DataFrame
+            Monitoring inputs and outputs.
+        subtracted_params : list
+            Parameters whose effects are subtracted.
+        silent : bool
+            Suppress messages.
+        time : str or array-like, optional
+            Time of the monitoring rows, for data without a DatetimeIndex: a column name
+            of q or QoI, or the values. Becomes the index of remained_mon; a time column
+            of q is not passed to the model.
+        reference_time : str or array-like, optional
+            The same for the reference rows (column of X_train or y_train).
+
+        Returns:
+        -------
+        remained_ref : pd.DataFrame
+            Reference outputs after the subtraction, with the index of y_train (or reference_time).
+        remained_mon : pd.DataFrame
+            Monitoring outputs after the subtraction, with the index of QoI (or time).
+        '''
+        def without(frame, column):          # a time column is not a model input (SHAP)
+            if isinstance(frame, pd.DataFrame) and isinstance(column, pd.Series) and column.name in frame.columns:
+                return frame.drop(columns=column.name)
+            return frame
+        time, reference_time = time_values(time, q, QoI), time_values(reference_time, X_train, y_train)
+        q, X_train = without(q, time), without(X_train, reference_time)
+        remained_ref = await self.subtract_effects(X_train, pd.DataFrame(y_train), subtracted_params, silent=silent)
+        remained_mon = await self.subtract_effects(q, QoI, subtracted_params, silent=silent)
+        return with_time_index(remained_ref, reference_time), with_time_index(remained_mon, time)
+
+    def plot_remained_effects_over_time(self, remained_ref, remained_mon, outputs=None, band=(0.01, 0.99),
+                                        ratio=0.05, max_outputs=6, time=None, xlabel=None, state_column='state'):
+        '''
+        Plots the remained effects over time and classifies the monitoring samples
+        (see weather_effect_subtraction.plot_remained_effects_over_time).
+
+        Parameters:
+        -----------
+        remained_ref, remained_mon : pd.DataFrame
+            Reference and monitoring data after the effect removal (get_remained_effects).
         outputs : list of str, optional
-            Outputs to show (default: the first 6).
+            Outputs to show (default: the first max_outputs).
         band : tuple of float
             Quantiles of the reference band (default 1% - 99%).
+        ratio : float
+            Width of each warning region as a fraction of the reference region (default 0.05).
+        max_outputs : int
+            Number of outputs shown when outputs is None (default 6).
+        time : array-like, optional
+            Time axis for monitoring data without a DatetimeIndex (timestamps or numbers).
+        xlabel : str, optional
+            Label of the x axis (default: 'Time' or 'Measurement').
+        state_column : str
+            Name of the added state column (default 'state').
 
         Returns:
         -------
         fig : matplotlib.figure.Figure
+        monitoring_states : pd.DataFrame
+            remained_mon with the column state_column: 'healthy', 'warning' or 'alert'
+            (worst state over all outputs).
         '''
-        remained_ref = await self.subtract_effects(X_train, pd.DataFrame(y_train), subtracted_params, silent=silent)
-        remained_mon = await self.subtract_effects(q, QoI, subtracted_params, silent=silent)
-        return plot_remained_effects_over_time(remained_ref, remained_mon, outputs=outputs, band=band, ratio=ratio)
+        return plot_remained_effects_over_time(remained_ref, remained_mon, outputs=outputs, band=band,
+                                               max_outputs=max_outputs, ratio=ratio, time=time, xlabel=xlabel,
+                                               state_column=state_column)
 
     async def plot_shap_single_waterfall(self, X_test, silent=True, **kwargs):
         '''

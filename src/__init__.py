@@ -1,4 +1,4 @@
-__version__ = "2.0.11"
+__version__ = "2.0.12"
 
 from .predictive_models import *
 from .probabilistic_models import *

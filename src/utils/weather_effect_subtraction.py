@@ -192,18 +192,87 @@ def plot_effect_alert(d2_ref, d2_mon, marg_ref, marg_mon, limit, alpha, z_single
     return fig
 
 
-def plot_remained_effects_over_time(reference_effects, monitoring_effects, outputs=None, band=(0.01, 0.99),
-                                    max_outputs=6, ratio=0.05):
-    ''' Remained (mapped) outputs over time in physical units, one panel per output.
+def time_values(time, *frames):
+    ''' Resolve a time argument: a column name is looked up in the given DataFrames
+        (in order), anything else (timestamps, numbers, None) is returned unchanged. '''
+    if not isinstance(time, str):
+        return time
+    for frame in frames:
+        if isinstance(frame, pd.DataFrame) and time in frame.columns:
+            return frame[time]
+    raise ValueError(f"No column called '{time}' in the data")
 
-        Three zones per output:
+
+STATES = ('healthy', 'warning', 'alert')
+
+
+def with_time_index(frame, time):
+    ''' frame with the given time as index (timestamps -> DatetimeIndex named 'time');
+        time None leaves the index as it is. '''
+    if time is None:
+        return frame
+    axis = _as_axis(time, len(frame))
+    frame = frame.copy()
+    frame.index = axis if isinstance(axis, pd.DatetimeIndex) else pd.Index(axis)
+    frame.index.name = 'time'
+    return frame
+
+
+def classify_states(reference_effects, monitoring_effects, outputs=None, band=(0.01, 0.99), ratio=0.05):
+    ''' State of every monitoring value: 'healthy' inside the reference band, 'warning'
+        in a warning region (each `ratio` times as wide as the reference band, above and
+        below it), 'alert' beyond the warning regions.
+
+        Parameters
+        ----------
+        reference_effects, monitoring_effects : pd.DataFrame
+            Remained effects of the healthy reference and the monitoring data.
+        outputs : list of str, optional
+            Outputs to classify (default: every monitoring column that the reference has).
+        band, ratio :
+            See plot_remained_effects_over_time.
+
+        Returns
+        -------
+        pd.DataFrame
+            One column per output with 'healthy', 'warning' or 'alert' (missing values:
+            NaN), same index as monitoring_effects.
+    '''
+    if ratio < 0:
+        raise ValueError("ratio must be non-negative")
+    if outputs is None:
+        outputs = [c for c in monitoring_effects.columns if c in reference_effects.columns]
+    missing = [o for o in outputs if o not in monitoring_effects.columns or o not in reference_effects.columns]
+    if missing:
+        raise ValueError(f"No output(s) called {missing} in both reference and monitoring data")
+    states = pd.DataFrame(index=monitoring_effects.index, columns=list(outputs), dtype=object)
+    for name in outputs:
+        lo, hi = np.nanquantile(reference_effects[name].to_numpy(dtype=float), [band[0], band[1]])
+        margin = ratio * (hi - lo)
+        values = monitoring_effects[name].to_numpy(dtype=float)
+        alerted = (values < lo - margin) | (values > hi + margin)
+        warned = ~alerted & ((values < lo) | (values > hi))
+        column = np.where(alerted, 'alert', np.where(warned, 'warning', 'healthy')).astype(object)
+        column[~np.isfinite(values)] = np.nan
+        states[name] = column
+    return states
+
+
+def plot_remained_effects_over_time(reference_effects, monitoring_effects, outputs=None, band=(0.01, 0.99),
+                                    max_outputs=6, ratio=0.05, time=None, xlabel=None, state_column='state'):
+    ''' Remained (mapped) outputs over time in physical units, one panel per output,
+        and the state of every monitoring sample.
+
+        Takes the data after the effect removal (e.g. from get_remained_effects of the
+        model). Three zones per output:
         - Reference region (blue): the quantile range `band` of the reference remained
-          effects; the dashed line is their median.
+          effects; the dashed line is their median. Samples here are 'healthy'.
         - Warning regions (yellow): one above and one below the reference region, each
-          `ratio` times as wide as the reference region. Samples here are plotted as
-          normal monitoring points and counted as warnings.
+          `ratio` times as wide as the reference region. Samples here are orange
+          points and 'warning'.
         - Alert space (no background): everything beyond the warning regions. Samples
-          here are marked with a red 'x' and counted as alerts.
+          here are red 'x' marks and 'alert'.
+        The state of a sample is its worst state over all outputs (also those not shown).
 
         Parameters
         ----------
@@ -212,7 +281,8 @@ def plot_remained_effects_over_time(reference_effects, monitoring_effects, outpu
         monitoring_effects : pd.DataFrame
             Remained effects of the monitoring data; a DatetimeIndex is used as time axis.
         outputs : list of str, optional
-            Outputs to show (default: the first max_outputs columns).
+            Outputs to show (default: the first max_outputs columns). The state column
+            always uses every output that both data sets have.
         band : tuple of float, optional
             Lower and upper quantile of the reference band (default 1 % - 99 %).
         max_outputs : int, optional
@@ -220,38 +290,55 @@ def plot_remained_effects_over_time(reference_effects, monitoring_effects, outpu
         ratio : float, optional
             Width of each warning region as a fraction of the width of the reference
             region (default 0.05).
+        time : array-like, optional
+            Time of every monitoring row, for data whose index has no timestamps.
+            Timestamps (also strings such as '2025-05-25T00:00') give the same date
+            axis as a DatetimeIndex; numbers (e.g. elapsed seconds) are used as they
+            are. Default None: the DatetimeIndex of monitoring_effects, else the
+            measurement number. Only the axis; the returned data keep their index.
+        xlabel : str, optional
+            Label of the x axis (default: 'Time' or 'Measurement').
+        state_column : str, optional
+            Name of the added state column (default 'state').
 
         Returns
         -------
-        matplotlib.figure.Figure '''
-
-    if ratio < 0:
-        raise ValueError("ratio must be non-negative")
-    outputs = list(monitoring_effects.columns[:max_outputs]) if outputs is None else list(outputs)
-    missing = [o for o in outputs if o not in monitoring_effects.columns]
+        fig : matplotlib.figure.Figure
+        monitoring_states : pd.DataFrame
+            monitoring_effects (same index and values) with the column state_column:
+            'healthy', 'warning' or 'alert'.
+    '''
+    if state_column in monitoring_effects.columns:
+        raise ValueError(f"monitoring_effects already has a column '{state_column}'; choose another state_column")
+    shown = list(monitoring_effects.columns[:max_outputs]) if outputs is None else list(outputs)
+    missing = [o for o in shown if o not in monitoring_effects.columns or o not in reference_effects.columns]
     if missing:
-        raise ValueError(f"No output(s) called {missing}")
-    n = len(outputs)
+        raise ValueError(f"No output(s) called {missing} in both reference and monitoring data")
+    states = classify_states(reference_effects, monitoring_effects, band=band, ratio=ratio)
+
+    n = len(shown)
     fig, axes = plt.subplots(n, 1, figsize=(12, 1.7 * n + 0.9), sharex=True, facecolor=SURFACE,
                              constrained_layout=True, squeeze=False)
     axes = axes[:, 0]
-    x = _x_of(monitoring_effects.index, len(monitoring_effects))
-    for ax, name in zip(axes, outputs):
+    x = _x_of(monitoring_effects.index, len(monitoring_effects)) if time is None \
+        else _as_axis(time, len(monitoring_effects))
+    for ax, name in zip(axes, shown):
         _style_axis(ax)
-        lo, med, hi = np.quantile(reference_effects[name], [band[0], 0.5, band[1]])
+        lo, med, hi = np.nanquantile(reference_effects[name].to_numpy(dtype=float), [band[0], 0.5, band[1]])
         margin = ratio * (hi - lo)
-        warn_lo, warn_hi = lo - margin, hi + margin
         values = monitoring_effects[name].to_numpy(dtype=float)
-        alerted = (values < warn_lo) | (values > warn_hi)
-        warned = ~alerted & ((values < lo) | (values > hi))
+        state = states[name].to_numpy()
+        normal, warned, alerted = (state == 'healthy'), (state == 'warning'), (state == 'alert')
         ax.axhspan(lo, hi, color=REFERENCE_COLOR, alpha=0.15, linewidth=0,
                    label=f'Reference {band[0]:.0%}-{band[1]:.0%}')
-        ax.axhspan(hi, warn_hi, color=WARNING_COLOR, alpha=0.35, linewidth=0,
+        ax.axhspan(hi, hi + margin, color=WARNING_COLOR, alpha=0.35, linewidth=0,
                    label=f'Warning (±{ratio:.0%} of the reference range)')
-        ax.axhspan(warn_lo, lo, color=WARNING_COLOR, alpha=0.35, linewidth=0)
+        ax.axhspan(lo - margin, lo, color=WARNING_COLOR, alpha=0.35, linewidth=0)
         ax.axhline(med, color=MONITORING_COLOR, linestyle='--', linewidth=1.2, label='Reference median')
-        ax.scatter(x[~alerted], values[~alerted], s=6, color=REFERENCE_COLOR, alpha=0.7, linewidths=0,
+        ax.scatter(x[normal], values[normal], s=6, color=REFERENCE_COLOR, alpha=0.7, linewidths=0,
                    label='Monitoring')
+        ax.scatter(x[warned], values[warned], s=10, color=MONITORING_COLOR, alpha=0.9, linewidths=0,
+                   label='Warning (in the warning region)')
         ax.scatter(x[alerted], values[alerted], s=16, marker='x', color=CRITICAL_COLOR, linewidths=1.0,
                    label='Alert (beyond the warning region)')
         ax.set_ylabel(name, rotation=0, ha='right', va='center', fontsize=9, color=INK)
@@ -259,10 +346,20 @@ def plot_remained_effects_over_time(reference_effects, monitoring_effects, outpu
                 ha='right', va='bottom', fontsize=8, color=INK_SECONDARY)
     axes[0].legend(loc='lower left', bbox_to_anchor=(0, 1.02), ncol=5, fontsize=8, frameon=False, labelcolor=INK)
     _format_x(axes[-1], x)
+    if xlabel is not None:
+        axes[-1].set_xlabel(xlabel)
+    elif time is not None and not isinstance(x, pd.DatetimeIndex):
+        axes[-1].set_xlabel('Time')
     fig.suptitle('Remained effects at the reference condition', x=0.01, ha='left', fontsize=11, color=INK_SECONDARY)
     plt.close(fig)
-    return fig
 
+    # worst state over all outputs: alert > warning > healthy
+    rank = states.apply(lambda column: column.map({'healthy': 0, 'warning': 1, 'alert': 2})).astype(float)
+    worst = rank.max(axis=1)
+    monitoring_states = monitoring_effects.copy()
+    monitoring_states[state_column] = pd.Series(worst.to_numpy(), index=monitoring_effects.index).map(
+        dict(enumerate(STATES)))
+    return fig, monitoring_states
 
 
 # ---------------------------------------------------------------------- #

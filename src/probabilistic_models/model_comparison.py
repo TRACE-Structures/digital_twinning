@@ -1,259 +1,271 @@
-""" Fair comparison of probabilistic model types (MDN, CRPS, TabPFN, ...).
+""" Comparison of probabilistic models (MDN, CRPS, TabPFN, KumoTabular, ...).
 
-    Every model is trained on exactly the same rows and evaluated on the same
-    held-out rows of K outer folds, optionally for several training seeds and
-    training-set sizes (learning curve). The per-row scores of all models are
-    then compared pairwise against the best model.
+    evaluate_samples       : MAE, RMSE, CRPS, NLL, coverage, MPIW per output from
+                             predictive draws (sample_metrics.py), the same for every model
+    compare_models         : evaluate_samples of several models on several splits, one table
+    style_metrics          : formatted view of that table
+    evaluate_probabilistic : proper scores with exact quantities where the model
+                             provides them (_predictive_summary), else from samples
+
+    The models also offer evaluate_samples / evaluate_probabilistic as methods,
+    which call the functions here.
 """
-import time
 import numpy as np
 import pandas as pd
-import torch
-from sklearn.model_selection import KFold
-
-from .metrics import paired_comparison
-
-ROW_METRICS = ('CRPS_norm', 'ES_norm', 'VS_norm', 'NLL_norm', 'SE_norm', 'AE_norm')
-HEADLINE = ('CRPS_norm', 'CRPSS', 'ES_norm', 'VS_norm', 'NLL_norm', 'NRMSE', 'NMAE')
+from . import metrics as M
+from . import sample_metrics as SM
 
 
-def compare_models(factories, X, Y, n_folds=5, seeds=(0,), train_fractions=(1.0,), train_kwargs=None,
-                   eval_kwargs=None, model_eval_kwargs=None, reference_metric='CRPS_norm', random_state=0,
-                   n_boot=5000, verbose=True):
-    """ Cross-validated comparison of several model types on the same data.
+def evaluate_samples(model, X, y, n_samples=2000, seed=1997, level=0.95, chunk_size=None, device=None,
+                     cache=True, **options):
+    """ MAE, RMSE, CRPS, NLL, coverage and MPIW of every output, from predictive draws.
+
+        Same numbers for every model type: all metrics are computed from the
+        draws of predictive() with the functions of sample_metrics.py (no exact
+        quantities), in physical units.
 
         Parameters
         ----------
-        factories : dict {name: callable(seed) -> untrained ProbabilisticModel}
-            One constructor per model type. The seed lets the factory set e.g.
-            TabPFN's random_state; torch / numpy are also seeded before each fit.
-        X, Y : pd.DataFrame
-            Model inputs and outputs (forward: parameters, QoIs; inverse: QoIs,
-            parameters). All factories must build models of the same direction.
-        n_folds : int
-            Outer folds; each row is a test row exactly once (default 5).
-        seeds : tuple of int
-            Training seeds per fold (network initialization, TabPFN random_state).
-        train_fractions : tuple of float
-            Fractions of the training fold that are used (learning curve). The
-            subsets are nested and identical for all models.
-        train_kwargs : dict {name: dict}, optional
-            Keyword arguments of model.train per model type.
-        eval_kwargs : dict, optional
-            Keyword arguments of evaluate_probabilistic for all models
-            (e.g. n_samples, levels, device).
-        model_eval_kwargs : dict {name: dict}, optional
-            Per-model overrides of eval_kwargs (e.g. {'TabPFN': {'chunk_size': 5000}}).
-        reference_metric : str
-            Per-row metric that selects the best model for the paired comparisons.
-        random_state : int
-            Seed of the folds and the training subsets.
-        n_boot : int
-            Bootstrap resamples of the paired comparisons.
+        X : pd.DataFrame or array, shape (n, n_inputs)
+        y : pd.DataFrame or array, shape (n, D); columns matched by name if possible.
+        n_samples, seed, device, cache, **options :
+            See predictive().
+        level : float
+            Level of the central interval (coverage, MPIW), default 0.95.
+        chunk_size : int, optional
+            Rows per predictive() call (default None: all at once, ~ n * n_samples * D
+            floats in memory). Chunk k uses seed + its first row, and the results
+            are combined exactly (weighted means; RMSE through its square).
 
         Returns
         -------
-        dict with
-            'folds'    : one row per (model, fold, seed, fraction): summary numbers,
-                         n_train, train / evaluation time
-            'summary'  : mean and std over folds and seeds per (model, fraction)
-            'paired'   : paired differences of every model against the best one, per
-                         fraction and metric, on all test rows pooled over the folds
-                         (scores averaged over the seeds first); fold_win_rate is the
-                         fraction of (fold, seed) runs in which the model beats the best
-            'rows'     : per-test-row scores of every run (long format)
-            'coverage' : per-output coverage of every run (reliability diagram data)
+        pd.DataFrame, index 'output', columns MAE, RMSE, CRPS, NLL,
+        'coverage <level>', 'MPIW <level>'.
     """
-    train_kwargs = train_kwargs or {}
-    eval_kwargs = eval_kwargs or {}
-    model_eval_kwargs = model_eval_kwargs or {}
-    if not isinstance(X, pd.DataFrame) or not isinstance(Y, pd.DataFrame):
-        raise TypeError("X and Y must be DataFrames")
+    names = list(model.output_names)
+    Y = model._output_array(y, 'y')
     if len(X) != len(Y):
-        raise ValueError("X and Y have different numbers of rows")
-
-    records, rows, coverages = [], [], []
-    folds = KFold(n_folds, shuffle=True, random_state=random_state).split(X)
-    for fold, (tr, te) in enumerate(folds):
-        X_te, Y_te = X.iloc[te], Y.iloc[te]
-        order = np.random.default_rng(random_state + fold).permutation(tr)
-        for frac in train_fractions:
-            idx = np.sort(order[:max(2, int(round(frac * len(tr))))])
-            X_tr, Y_tr = X.iloc[idx], Y.iloc[idx]
-            for name, make in factories.items():
-                for seed in seeds:
-                    if verbose:
-                        print(f"=== fold {fold + 1}/{n_folds} | fraction {frac:g} ({len(idx)} rows) | "
-                              f"{name} | seed {seed} ===")
-                    torch.manual_seed(seed)
-                    np.random.seed(seed)
-                    model = make(seed)
-                    t0 = time.perf_counter()
-                    model.train(X_tr, Y_tr, **train_kwargs.get(name, {}))
-                    t_train = time.perf_counter() - t0
-                    t0 = time.perf_counter()
-                    ev = model.evaluate_probabilistic(X_te, Y_te, Y_tr,
-                                                      **{**eval_kwargs, **model_eval_kwargs.get(name, {})})
-                    t_eval = time.perf_counter() - t0
-                    tags = dict(model=name, fold=fold, seed=seed, train_fraction=frac)
-                    records.append({**tags, 'n_train': len(idx), 'train_time_s': t_train,
-                                    'eval_time_s': t_eval, **ev['summary']})
-                    r = ev['rows'].reset_index(drop=True)
-                    r.insert(0, 'row', te)
-                    rows.append(r.assign(**tags))
-                    coverages.append(ev['coverage'].reset_index().assign(**tags))
-
-    folds_df = pd.DataFrame(records)
-    rows_df = pd.concat(rows, ignore_index=True)
-    coverage_df = pd.concat(coverages, ignore_index=True)
-
-    numeric = [c for c in folds_df.columns if c not in ('model', 'fold', 'seed', 'train_fraction')
-               and pd.api.types.is_numeric_dtype(folds_df[c]) and not c.startswith('exact_')]
-    summary = folds_df.groupby(['train_fraction', 'model'])[numeric].agg(['mean', 'std'])
-
-    paired = _paired_against_best(folds_df, rows_df, reference_metric, n_boot, random_state)
-
-    if verbose:
-        cols = [c for c in HEADLINE if c in folds_df] + [c for c in folds_df if c.startswith('cov_')]
-        print("\n--- Mean over folds and seeds ---")
-        print(folds_df.groupby(['train_fraction', 'model'])[cols].mean().round(4).to_string())
-        if len(paired):
-            print(f"\n--- Paired differences against the best model by {reference_metric} "
-                  f"(negative = better than the best) ---")
-            print(paired.round(4).to_string(index=False))
-
-    return {'folds': folds_df, 'summary': summary, 'paired': paired, 'rows': rows_df, 'coverage': coverage_df}
+        raise ValueError(f"X has {len(X)} rows, y has {len(Y)}")
+    model._check_finite(X, Y)
+    n = len(Y)
+    step = n if chunk_size is None else int(chunk_size)
+    cov, width = f'coverage {level:.0%}', f'MPIW {level:.0%}'
+    totals = {c: np.zeros(len(names)) for c in ('MAE', 'MSE', 'CRPS', 'NLL', cov, width)}
+    X_arr = X if isinstance(X, pd.DataFrame) else np.asarray(X)
+    for start in range(0, n, step):
+        sl = slice(start, start + step)
+        Xc = X_arr.iloc[sl] if isinstance(X_arr, pd.DataFrame) else X_arr[sl]
+        _, draws = model.predictive(Xc, n_samples=n_samples, seed=None if seed is None else seed + start,
+                                   device=device, cache=cache, **options)
+        w = len(Y[sl]) / n
+        for d in range(len(names)):
+            samples, y_d = draws[:, :, d].T, Y[sl, d]          # (S, N_chunk), (N_chunk,)
+            totals['MAE'][d] += w * SM.mae(samples, y_d)
+            totals['MSE'][d] += w * SM.rmse(samples, y_d) ** 2
+            totals['CRPS'][d] += w * SM.crps(samples, y_d)
+            totals['NLL'][d] += w * SM.nll(samples, y_d)
+            totals[cov][d] += w * SM.coverage(samples, y_d, level)
+            totals[width][d] += w * SM.mpiw(samples, level)
+    table = pd.DataFrame(totals, index=pd.Index(names, name='output'))
+    table.insert(1, 'RMSE', np.sqrt(table.pop('MSE')))
+    return table
 
 
-def compare_trained_models(models, X_test, Y_test, Y_train, eval_kwargs=None, model_eval_kwargs=None,
-                           reference_metric='CRPS_norm', n_boot=5000, seed=0, verbose=True):
-    """ Compare models that are already trained, on one common held-out test set.
-
-        No training happens here, so the comparison is only as fair as the
-        training was: all models should have seen the same training rows
-        (Y_train), and none of them the test rows. Both are checked where the
-        model still holds its training data (pickled models; '.pt' files hold none).
+def compare_models(models, splits, n_samples=2000, seed=1997, level=0.95, **kwargs):
+    """ evaluate_samples of every model on every split, in one table.
 
         Parameters
         ----------
-        models : dict {name: trained ProbabilisticModel}
-        X_test, Y_test : pd.DataFrame
-            Common test inputs and outputs.
-        Y_train : pd.DataFrame
-            The common training outputs: normalization and climatology reference.
-        eval_kwargs, model_eval_kwargs, reference_metric, n_boot, verbose :
-            As in compare_models.
+        models : dict
+            label -> trained model (MDN, CRPS, TabPFN, ...), all with the same outputs.
+        splits : dict
+            split name -> (X, y); the dict order fixes the order of the splits.
+        n_samples, seed, level, **kwargs :
+            Passed to evaluate_samples (e.g. chunk_size, device, cache).
+
+        Returns
+        -------
+        pd.DataFrame indexed by (output, split, model), sorted by output and split.
+        Show it with style_metrics(table, level).
+    """
+    outputs = {label: list(m.output_names) for label, m in models.items()}
+    if len({tuple(o) for o in outputs.values()}) > 1:
+        raise ValueError(f"The models have different outputs: {outputs}")
+    frames = []
+    for label, model in models.items():
+        for split, (X_s, y_s) in splits.items():
+            t = evaluate_samples(model, X_s, y_s, n_samples=n_samples, seed=seed, level=level, **kwargs)
+            frames.append(t.reset_index().assign(split=split, model=label))
+    table = pd.concat(frames, ignore_index=True)
+    table['split'] = pd.Categorical(table['split'], categories=list(splits), ordered=True)
+    return table.sort_values(['output', 'split'], kind='stable').set_index(['output', 'split', 'model'])
+
+
+def style_metrics(table, level=0.95):
+    """ Formatted view of a compare_models table (for notebooks). """
+    return table.style.format({'MAE': '{:.4f}', 'RMSE': '{:.4f}', 'CRPS': '{:.4f}', 'NLL': '{:.3f}',
+                               f'coverage {level:.0%}': '{:.1%}', f'MPIW {level:.0%}': '{:.4f}'})
+
+
+def evaluate_probabilistic(model, X_test, y_test, y_train, levels=(0.5, 0.8, 0.9, 0.95, 0.99), n_samples=5000,
+                           seed=0, chunk_size=512, variogram_p=0.5, conf=0.95, device=None, verbose=False):
+    """ Evaluate the predictive distribution on a test set with proper scores.
+
+        Works for every model type and direction (forward: X = parameters,
+        y = QoIs; inverse: X = QoIs, y = parameters). Exact quantities are used
+        where the model provides them (MDN: all; TabPFN: all, with a Gaussian
+        copula for the dependence; CRPS model: none, everything from samples).
+
+        Units: all '_norm' scores use outputs divided by the std of y_train
+        (ddof=0). Give every compared model the SAME y_train, then the numbers
+        are directly comparable between models and between outputs.
+
+        Parameters
+        ----------
+        X_test : pd.DataFrame or array, shape (n, n_inputs)
+        y_test : pd.DataFrame or array, shape (n, D)
+        y_train : pd.DataFrame or array
+            Training outputs: normalization and climatological reference.
+        levels : tuple of float
+            Nominal levels of the central prediction intervals.
+        n_samples : int
+            Samples per test row for the sample-based scores (default 5000).
         seed : int
-            Seed of the evaluation samples and of the bootstrap.
+            Seed of the samples (chunk k uses seed + first row of the chunk).
+        chunk_size : int
+            Test rows per pass (memory ~ chunk_size * n_samples * D). TabPFN
+            re-reads its whole context on every pass: use a large chunk there.
+        variogram_p : float
+            Order of the variogram score (default 0.5).
+        conf : float
+            Confidence of the Clopper-Pearson intervals of the coverages.
+        device : str, optional
+            Device of the network passes (default: the model's predict device).
+        verbose : bool
+            Print the summary and the per-output table.
 
         Returns
         -------
         dict with
-            'summary'      : one row per model (headline numbers, n_train, eval time)
-            'per_output'   : per-output tables of all models (model, output) rows
-            'coverage'     : coverage per (model, output, level)
-            'paired'       : paired differences against the best model (fold_win_rate is
-                             NaN: there is a single test set)
-            'rows'         : per-test-row scores of all models
-            'evaluations'  : the full evaluate_probabilistic result of every model
+            'summary'    : dict of headline numbers (mean over outputs / rows)
+                CRPS_norm, CRPSS, ES_norm, VS_norm, NLL_norm, NRMSE, NMAE,
+                cov_<L>, width_norm_<L>, n_test, exact_<quantity>
+            'per_output' : pd.DataFrame, one row per output
+            'coverage'   : pd.DataFrame, rows (output, level): coverage, CP interval, widths
+            'rows'       : pd.DataFrame, per-test-row scores for paired comparisons
+                           (CRPS_norm, ES_norm, VS_norm, NLL_norm, SE_norm, AE_norm)
+            'crps_rows'  : pd.DataFrame (n, D), per-row normalized CRPS of every output
+            'pit'        : pd.DataFrame (n, D), PIT values (histogram: calibration)
     """
-    eval_kwargs = dict(eval_kwargs or {})
-    eval_kwargs.setdefault('seed', seed)
-    model_eval_kwargs = model_eval_kwargs or {}
-    _check_trained_models(models, X_test, Y_train)
+    if not hasattr(model, 'y_scaler'):
+        raise RuntimeError("The model is not trained yet.")
+    names = list(model.output_names)
+    Y = model._output_array(y_test, 'y_test')
+    Ytr = model._output_array(y_train, 'y_train')
+    n, D = Y.shape
+    if len(X_test) != n:
+        raise ValueError(f"X_test has {len(X_test)} rows, y_test has {n}")
+    index = y_test.index if isinstance(y_test, (pd.DataFrame, pd.Series)) else pd.RangeIndex(n)
+    model._check_finite(X_test, Y)
 
-    records, rows, evaluations = [], [], {}
-    for name, model in models.items():
-        if verbose:
-            print(f"=== evaluating {name} ===")
-        t0 = time.perf_counter()
-        ev = model.evaluate_probabilistic(X_test, Y_test, Y_train, **{**eval_kwargs, **model_eval_kwargs.get(name, {})})
-        evaluations[name] = ev
-        stored = getattr(model, 'samples', None)
-        records.append({'model': name, 'fold': 0, 'seed': 0, 'train_fraction': 1.0,
-                        'n_train': len(stored) if stored is not None else np.nan,
-                        'refit_full': getattr(model, 'train_config', {}).get('refit_full', np.nan),
-                        'eval_time_s': time.perf_counter() - t0, **ev['summary']})
-        r = ev['rows'].reset_index(drop=True)
-        r.insert(0, 'row', np.arange(len(r)))
-        rows.append(r.assign(model=name, fold=0, seed=0, train_fraction=1.0))
+    mu_tr, sd_tr = Ytr.mean(0), Ytr.std(0)
+    if np.any(sd_tr == 0):
+        raise ValueError(f"Constant output(s) in y_train: {[c for c, s in zip(names, sd_tr) if s == 0]}")
+    m_mean, m_scale = np.asarray(model.y_scaler.mean_, float), np.asarray(model.y_scaler.scale_, float)
+    to_norm = lambda z: (z * m_scale + m_mean - mu_tr) / sd_tr        # model-scaled -> normalized
+    Z = (Y - m_mean) / m_scale
+    Yn = (Y - mu_tr) / sd_tr
 
-    folds_df = pd.DataFrame(records)
-    rows_df = pd.concat(rows, ignore_index=True)
-    paired = _paired_against_best(folds_df, rows_df, reference_metric, n_boot, seed)
-    if len(paired):
-        paired = paired.drop(columns=['train_fraction']).assign(fold_win_rate=np.nan)
-    summary = folds_df.drop(columns=['fold', 'seed', 'train_fraction']).set_index('model')
-    per_output = pd.concat({n: ev['per_output'] for n, ev in evaluations.items()}, names=['model'])
-    coverage = pd.concat({n: ev['coverage'] for n, ev in evaluations.items()}, names=['model'])
+    levels = tuple(float(L) for L in levels)
+    probs = np.array(sorted({p for L in levels for p in (0.5 * (1 - L), 0.5 * (1 + L))}))
+
+    keys = ('crps', 'pit', 'quantiles', 'mean', 'median', 'es', 'vs', 'logpdf')
+    acc = {k: [] for k in keys}
+    exact = {}
+    for start in range(0, n, chunk_size):
+        sl = slice(start, start + chunk_size)
+        Xc = X_test.iloc[sl] if isinstance(X_test, pd.DataFrame) else np.asarray(X_test)[sl]
+        Zc = Z[sl]
+        ex = model._predictive_summary(Xc, Zc, probs, n_samples, seed + start, device=device)
+        for k in ('samples', 'crps', 'pit', 'quantiles', 'logpdf', 'mean', 'median'):
+            exact[k] = exact.get(k, True) and k in ex
+        S = ex.get('samples')
+        if S is None:
+            S = (np.asarray(model.sample(Xc, n_samples=n_samples, seed=seed + start, device=device))
+                 - m_mean) / m_scale
+        S = np.asarray(S, dtype=float)
+        acc['crps'].append(ex['crps'] if 'crps' in ex else M.crps_samples(S, Zc, axis=1))
+        acc['pit'].append(ex['pit'] if 'pit' in ex else M.pit_from_samples(S, Zc))
+        acc['quantiles'].append(ex['quantiles'] if 'quantiles' in ex
+                                else np.moveaxis(np.quantile(S, probs, axis=1), 0, 1))
+        acc['mean'].append(ex['mean'] if 'mean' in ex else S.mean(1))
+        acc['median'].append(ex['median'] if 'median' in ex else np.median(S, axis=1))
+        acc['logpdf'].append(ex['logpdf'] if 'logpdf' in ex else np.full(len(Zc), np.nan))
+        Sn = to_norm(S)
+        acc['es'].append(M.energy_score(Sn, Yn[sl]))
+        acc['vs'].append(M.variogram_score(Sn, Yn[sl], p=variogram_p) if D > 1 else np.full(len(Zc), np.nan))
+        del S, Sn
+    res = {k: np.concatenate(v) for k, v in acc.items()}
+
+    # ---- conversions to physical / normalized units ----
+    crps_norm = res['crps'] * m_scale / sd_tr                          # (n, D)
+    quant = res['quantiles'] * m_scale + m_mean                        # (n, P, D) physical
+    mean_pred = res['mean'] * m_scale + m_mean
+    median_pred = res['median'] * m_scale + m_mean
+    nll_norm = -(res['logpdf'] - np.log(m_scale).sum() + np.log(sd_tr).sum())
+    pit = res['pit']
+    crps_clim = np.stack([M.crps_climatology(Ytr[:, j], Y[:, j]) for j in range(D)], 1) / sd_tr
+
+    # ---- per output ----
+    err_mean, err_med = mean_pred - Y, median_pred - Y
+    per = pd.DataFrame(index=pd.Index(names, name='Output_Name'))
+    per['CRPS'] = crps_norm.mean(0) * sd_tr
+    per['CRPS_norm'] = crps_norm.mean(0)
+    per['CRPSS'] = 1.0 - crps_norm.mean(0) / crps_clim.mean(0)
+    per['RMSE'] = np.sqrt((err_mean ** 2).mean(0))
+    per['NRMSE'] = per['RMSE'] / sd_tr
+    per['MAE'] = np.abs(err_med).mean(0)
+    per['NMAE'] = per['MAE'] / sd_tr
+    per['Pearson'] = [np.corrcoef(Y[:, j], mean_pred[:, j])[0, 1] if np.std(mean_pred[:, j]) > 0 else np.nan
+                      for j in range(D)]
+    cov_rows = []
+    for L in levels:
+        inside = M.inside_central_interval(pit, L)                     # (n, D)
+        k = inside.sum(0)
+        lo, hi = M.clopper_pearson(k, n, conf)
+        width = quant[:, np.searchsorted(probs, 0.5 * (1 + L))] - quant[:, np.searchsorted(probs, 0.5 * (1 - L))]
+        tag = f'{100 * L:g}'
+        per[f'cov_{tag}'] = k / n
+        per[f'width_{tag}'] = width.mean(0)
+        per[f'width_norm_{tag}'] = width.mean(0) / sd_tr
+        for j, name in enumerate(names):
+            cov_rows.append(dict(output=name, level=L, coverage=k[j] / n, ci_low=lo[j], ci_high=hi[j],
+                                 width=width[:, j].mean(), width_norm=width[:, j].mean() / sd_tr[j]))
+    coverage = pd.DataFrame(cov_rows).set_index(['output', 'level'])
+
+    # ---- per row (for paired comparisons) ----
+    rows = pd.DataFrame({'CRPS_norm': crps_norm.mean(1), 'ES_norm': res['es'], 'VS_norm': res['vs'],
+                         'NLL_norm': nll_norm, 'SE_norm': ((err_mean / sd_tr) ** 2).mean(1),
+                         'AE_norm': np.abs(err_med / sd_tr).mean(1)}, index=index)
+
+    summary = {'CRPS_norm': float(crps_norm.mean()), 'CRPSS': float(per['CRPSS'].mean()),
+               'ES_norm': float(res['es'].mean()),
+               'VS_norm': float(res['vs'].mean()) if D > 1 else np.nan,
+               'NLL_norm': float(nll_norm.mean()),
+               'NRMSE': float(per['NRMSE'].mean()), 'NMAE': float(per['NMAE'].mean())}
+    for L in levels:
+        tag = f'{100 * L:g}'
+        summary[f'cov_{tag}'] = float(per[f'cov_{tag}'].mean())
+        summary[f'width_norm_{tag}'] = float(per[f'width_norm_{tag}'].mean())
+    summary['n_test'] = n
+    summary.update({f'exact_{k}': bool(v) for k, v in exact.items() if k != 'samples'})
 
     if verbose:
-        cols = ['n_train'] + [c for c in HEADLINE if c in summary] + [c for c in summary if c.startswith('cov_')]
-        print("\n--- Test-set scores ---")
-        print(summary[cols].round(4).to_string())
-        if len(paired):
-            print(f"\n--- Paired differences against the best model by {reference_metric} "
-                  f"(negative = better than the best) ---")
-            print(paired.drop(columns='fold_win_rate').round(4).to_string(index=False))
+        print(f"\n--- Probabilistic evaluation of {type(model).__name__} ({n} test rows) ---")
+        for key, value in summary.items():
+            print(f"{key}: {value:.4f}" if isinstance(value, float) else f"{key}: {value}")
+        print(per.round(4))
 
-    return {'summary': summary, 'per_output': per_output, 'coverage': coverage, 'paired': paired,
-            'rows': rows_df, 'evaluations': evaluations}
-
-
-def _check_trained_models(models, X_test, Y_train):
-    """ Warn if the trained models are not comparable (different direction, training
-        rows or outputs, or test rows seen in training). """
-    import warnings
-    if not models:
-        raise ValueError("no models given")
-    for name, m in models.items():
-        if not hasattr(m, 'y_scaler'):
-            raise RuntimeError(f"model '{name}' is not trained")
-    if len({bool(getattr(m, 'inverse', False)) for m in models.values()}) > 1:
-        raise ValueError("forward and inverse models cannot be compared on the same test set")
-    if len({tuple(m.output_names) for m in models.values()}) > 1:
-        raise ValueError("the models have different outputs")
-    sizes = {}
-    for name, m in models.items():
-        stored = getattr(m, 'samples', None)
-        if stored is None:
-            continue                       # e.g. loaded from a '.pt' file: nothing to check
-        sizes[name] = len(stored)
-        if isinstance(stored, pd.DataFrame) and isinstance(X_test, pd.DataFrame):
-            overlap = stored.index.intersection(X_test.index)
-            if len(overlap):
-                warnings.warn(f"'{name}' was trained on {len(overlap)} of the test rows "
-                              f"(index labels e.g. {list(overlap[:5])}): its scores are optimistic.")
-        if getattr(m, 'train_config', {}).get('refit_full') is False:
-            warnings.warn(f"'{name}' was trained with refit_full=False: its final network saw only "
-                          f"train_test_ratio of the training rows.")
-    if len(set(sizes.values())) > 1:
-        warnings.warn(f"The models were trained on different numbers of rows {sizes}; "
-                      f"the comparison is not on equal data.")
-    if sizes and len(Y_train) not in sizes.values():
-        warnings.warn(f"Y_train has {len(Y_train)} rows, the models hold {sizes}: pass the training "
-                      f"outputs the models were trained on.")
-
-
-def _paired_against_best(folds_df, rows_df, reference_metric, n_boot, seed):
-    out = []
-    for frac, rows in rows_df.groupby('train_fraction'):
-        # average over the seeds, then one score per (model, test row)
-        per_row = rows.groupby(['model', 'row'])[list(ROW_METRICS)].mean()
-        ref = per_row[reference_metric].groupby('model').mean()
-        best = ref.idxmin()
-        runs = folds_df[folds_df.train_fraction == frac].set_index(['fold', 'seed', 'model'])[reference_metric]
-        runs = runs.unstack('model')
-        for model in ref.index:
-            if model == best:
-                continue
-            fold_wins = float((runs[model] < runs[best]).mean())
-            for metric in ROW_METRICS:
-                a, b = per_row.loc[model, metric], per_row.loc[best, metric]
-                a, b = a.align(b, join='inner')
-                if a.notna().sum() == 0 or b.notna().sum() == 0:
-                    continue                    # e.g. NLL of a model without a density
-                res = paired_comparison(a.to_numpy(), b.to_numpy(), n_boot=n_boot, seed=seed)
-                out.append(dict(train_fraction=frac, model=model, vs=best, metric=metric, **res,
-                                fold_win_rate=fold_wins if metric == reference_metric else np.nan))
-    return pd.DataFrame(out)
+    return {'summary': summary, 'per_output': per, 'coverage': coverage, 'rows': rows,
+            'crps_rows': pd.DataFrame(crps_norm, index=index, columns=names),
+            'pit': pd.DataFrame(pit, index=index, columns=names)}
