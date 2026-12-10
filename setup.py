@@ -3,7 +3,7 @@ from pathlib import Path
 
 setup(
     name='digital_twinning',
-    version='2.1.1',
+    version='2.1.2',
     author='András Urbanics, Áron Friedman, Bence Popovics, Emese Vastag, Noémi Friedman',
     author_email='popbence@hun-ren.sztaki.hu',
     description='A Python package for surrogate modeling, probabilistic prediction, and Bayesian model updating in digital twins of civil structures. It is built for structural health monitoring (SHM).',

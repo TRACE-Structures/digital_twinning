@@ -246,7 +246,7 @@ class DigitalTwin:
             if y_r is None:
                 return -np.inf
             logp = self.lik_r.log_likelihood(y_r)
-            return float(logp) if np.isfinite(logp) else -np.inf
+            return float(np.squeeze(logp)) if np.isfinite(logp) else -np.inf
 
         q_df = pd.DataFrame(q, columns=self.Q.variable_names())
         if self.q_indices is None:
@@ -268,7 +268,7 @@ class DigitalTwin:
         logp = np.asarray(logp)
         if not np.all(np.isfinite(logp)):
             return -np.inf
-        return float(logp)
+        return float(np.squeeze(logp))
 
     def predict_reduced(self, q):
         """ Reduced model output y_r(q) = P(M(S(q)) - mu_Y) for one germ-space point q
