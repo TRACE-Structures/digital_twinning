@@ -3,7 +3,7 @@ from pathlib import Path
 
 setup(
     name='digital_twinning',
-    version='2.1.0',
+    version='2.1.1',
     author='András Urbanics, Áron Friedman, Bence Popovics, Emese Vastag, Noémi Friedman',
     author_email='popbence@hun-ren.sztaki.hu',
     description='A comprehensive package for digital twin model updating and predictive modeling using machine learning and uncertainty quantification techniques',
@@ -28,6 +28,7 @@ setup(
         'seaborn',
         'shap',
         'scikit-learn',
+        'tabpfn',
         'torch',
         'torchnaut',
         'uncertain-variables',
