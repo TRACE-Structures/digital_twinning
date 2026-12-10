@@ -10,6 +10,11 @@ Utilities are grouped by their primary task:
 * **Mode-shape preprocessing** reads and transforms modal and weather data,
   merges datasets, and selects modes or columns for modeling.
 * **Plotting utilities** visualize mode shapes and sensor data.
+* **Simulation storage** manages HDF5-based storage and retrieval of simulation
+  results with uncertain input variables.
+* **GPU utilities** provide device management and memory configuration.
+* **Weather effect removal** subtracts environmental effects from measured
+  frequencies using reference mapping.
 
 .. rubric:: Suggested data-preparation sequence
 
@@ -24,4 +29,8 @@ arguments and supported data layouts.
 
    digital_twinning.utils.data_utils
    digital_twinning.utils.preprocess_modeshape_data
+   digital_twinning.utils.simulation_hdf5
+   digital_twinning.utils.gpu_utils
+   digital_twinning.utils.weather_effect_subtraction
+   digital_twinning.utils.reference_mapping
    digital_twinning.utils.plotting_functions

@@ -29,6 +29,12 @@ common utilities for data splitting, cross-validation, evaluation, and model
 serialization from ``PredictiveModel``. Refer to each model page for its
 implementation-specific parameters.
 
+.. rubric:: Data utilities
+
+The :mod:`~digital_twinning.predictive_models.utils` module provides scaling,
+transformation, and feature extraction helpers including frequency and
+eigenvector identification for modal-analysis workflows.
+
 .. toctree::
    :caption: Predictive models
    :maxdepth: 1
@@ -39,4 +45,5 @@ implementation-specific parameters.
    digital_twinning.predictive_models.linreg_model
    digital_twinning.predictive_models.gpce_model
    digital_twinning.predictive_models.mosaic_model
+   digital_twinning.predictive_models.utils
    digital_twinning.predictive_models.plotting_functions

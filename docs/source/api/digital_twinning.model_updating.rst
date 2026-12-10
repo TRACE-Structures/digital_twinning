@@ -15,9 +15,14 @@ shared parameters.
 #. Inspect the posterior samples and summaries, or use ``JointManager`` for a
    coordinated multi-model update.
 
-The plotting module provides posterior visualizations for individual and joint
-updates. See the class pages for supported inputs, options, and result
-accessors.
+.. rubric:: Advanced features
+
+* :class:`~digital_twinning.model_updating.PODLowRank` -- reduce measurement
+  dimensionality via proper orthogonal decomposition for efficient updates
+* Plotting module provides posterior visualizations for individual and joint
+  updates
+
+See the class pages for supported inputs, options, and result accessors.
 
 .. toctree::
    :caption: Model-updating
@@ -25,4 +30,6 @@ accessors.
 
    digital_twinning.model_updating.digital_twin
    digital_twinning.model_updating.multimodel_update
+   digital_twinning.model_updating.pod_lowrank
+   digital_twinning.model_updating.mcmc_animation
    digital_twinning.model_updating.plotting_functions
