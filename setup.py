@@ -6,7 +6,7 @@ setup(
     version='2.1.1',
     author='András Urbanics, Áron Friedman, Bence Popovics, Emese Vastag, Noémi Friedman',
     author_email='popbence@hun-ren.sztaki.hu',
-    description='A comprehensive package for digital twin model updating and predictive modeling using machine learning and uncertainty quantification techniques',
+    description='A Python package for surrogate modeling, probabilistic prediction, and Bayesian model updating in digital twins of civil structures. It is built for structural health monitoring (SHM).',
     long_description = Path("README.md").read_text(encoding="utf-8"),
     long_description_content_type='text/markdown',
     url='https://github.com/TRACE-Structures/digital_twinning/',
