@@ -57,6 +57,8 @@ def scatter_plot_modes_subplots(modeshapes_dict, x_key, y_key, modes=[0, 1, 2, 3
         height=300,
         width=400 * cols,
         title_text=f'{x_key} vs {y_key} for Selected Modes',
+        title_x=0.5,
+        margin=dict(t=90),
         showlegend=False
     )
 
@@ -98,7 +100,8 @@ def plot_parts(modeshapes_dict, mode):
             ax.set_ylabel('Sensor Value', fontsize=12)
             ax.set_xlabel('Time', fontsize=12)
             ax.xaxis.set_major_formatter(mdates.DateFormatter('%m-%d-%H:%M'))
-            ax.legend()
+            # legend sits above the panel, right-aligned on the title row, so it never covers data
+            ax.legend(loc='lower right', bbox_to_anchor=(1, 1), frameon=False, borderaxespad=0.2)
 
         fig.suptitle(f'Mode {mode} {label_prefix} Part for All Sensors', fontsize=16)
         fig.autofmt_xdate()
@@ -135,7 +138,7 @@ def plot_sensor_complex_colored(modeshapes_dict, mode, sensor, color_by='Tempera
     real = df[f'phi_sensor_{sensor}_real']
     imag = df[f'phi_sensor_{sensor}_imag']
 
-    fig, ax = plt.subplots(figsize=(20, 8))
+    fig, ax = plt.subplots(figsize=(20, 8), layout='constrained')
 
     sc1 = ax.scatter(t, real, c=color_data, cmap='viridis', label='Real part', marker='o', s=25)
     sc2 = ax.scatter(t, imag, c=color_data, cmap='viridis', label='Imaginary part', marker='x', s=25)
@@ -155,7 +158,11 @@ def plot_sensor_complex_colored(modeshapes_dict, mode, sensor, color_by='Tempera
     ax.set_title(f'Mode {mode} Sensor {sensor} Data Colored by {color_by}', fontsize=14)
     ax.set_xlabel('Time', fontsize=12)
     ax.set_ylabel('Sensor Value', fontsize=12)
-    ax.legend()
+    # legend above the axes (right side of the title row) so it doesn't cover points;
+    # handles in neutral grey because the marker shape, not the colour, tells real from imaginary
+    legend = ax.legend(loc='lower right', bbox_to_anchor=(1, 1), ncol=2, frameon=False, borderaxespad=0.2)
+    for handle in legend.legend_handles:
+        handle.set_color('dimgray')
 
     return fig
 
@@ -286,6 +293,8 @@ def plot_mode_shapes_3d(modeshapes_dict, mode, color_by='Temperature'):
             yaxis_title='Imaginary Part',
             zaxis_title='Real Part',
         ),
-        title=f'3D Mode Shape (Mode {mode}) Colored by {color_by}'
+        title=f'3D Mode Shape (Mode {mode}) Colored by {color_by}',
+        title_x=0.5,
+        margin=dict(l=10, r=10, t=60, b=10)
     )
     return fig

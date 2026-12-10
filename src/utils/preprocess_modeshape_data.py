@@ -401,14 +401,29 @@ def plot_correlation(input_df: pd.DataFrame,
 
     correlations = correlations.astype(float)
 
-    # Determine dynamic figure size
-    height = min(max_figsize[1], max(4, base_cell_size * correlations.shape[0]))
-    width = min(max_figsize[0], max(4, base_cell_size * correlations.shape[1]))
-    fig, ax = plt.subplots(figsize=(width, height))
+    # Determine dynamic figure size: room for the cells plus room for the
+    # tick labels, title and colorbar, so long feature names don't squash the heatmap
+    label_len = max(len(str(c)) for c in list(correlations.index) + list(correlations.columns))
+    label_space = min(3.5, 0.6 + 0.075 * label_len)          # inches taken by the longest label
+    cells_h = max(2.5, base_cell_size * correlations.shape[0])
+    cells_w = max(2.5, base_cell_size * correlations.shape[1])
+    height = min(max_figsize[1], cells_h + 0.7 * label_space + 0.8)
+    width = min(max_figsize[0], cells_w + label_space + 1.4)
+    fig, ax = plt.subplots(figsize=(width, height), layout='constrained')
+
+    # annotation size follows the cell size, so numbers stay inside their cells
+    cell_in = min((width - label_space - 1.4) / correlations.shape[1],
+                  (height - 0.7 * label_space - 0.8) / correlations.shape[0])
+    annot_size = max(5, min(10, cell_in * 72 / 3.4))
 
     # Plot heatmap
     sns.heatmap(correlations, cmap='coolwarm', annot=annot, fmt=".2f",
-                cbar=True, ax=ax, vmin=-1, vmax=1)
+                cbar=True, ax=ax, vmin=-1, vmax=1,
+                annot_kws={'size': annot_size}, linewidths=0.5, linecolor='white',
+                cbar_kws={'shrink': 0.8})
+    ax.tick_params(axis='x', labelrotation=45, length=0)
+    ax.tick_params(axis='y', labelrotation=0, length=0)
+    plt.setp(ax.get_xticklabels(), ha='right', rotation_mode='anchor')
 
     # Set axis labels
     if mode == 'input-output':
@@ -420,7 +435,6 @@ def plot_correlation(input_df: pd.DataFrame,
     elif mode == 'output-output':
         ax.set_title('Correlation Between Output Features')
 
-    plt.tight_layout()
     return fig
 
 def scatter_plot(input_df: pd.DataFrame,
@@ -468,8 +482,11 @@ def scatter_plot(input_df: pd.DataFrame,
             raise ValueError(f"Column '{col}' not found in input or output DataFrames.")
 
     # Create plot
-    fig, ax = plt.subplots(figsize=(10, 6))
+    fig, ax = plt.subplots(figsize=(10, 6), layout='constrained')
     sns.scatterplot(data=df, x=x_col, y=y_col, hue=hue_col, ax=ax)
+    # hue legend outside the axes on the right, so it never covers points
+    if ax.get_legend() is not None:
+        sns.move_legend(ax, 'upper left', bbox_to_anchor=(1.01, 1), frameon=False)
 
     if not title:
         title = f'Scatter Plot of {x_col} vs {y_col}'
@@ -477,7 +494,8 @@ def scatter_plot(input_df: pd.DataFrame,
     ax.set_title(title)
     ax.set_xlabel(x_col)
     ax.set_ylabel(y_col)
-    ax.grid(True)
+    ax.grid(True, alpha=0.4)
+    ax.set_axisbelow(True)      # grid behind the points
 
     return fig
 

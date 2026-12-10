@@ -17,12 +17,15 @@ from scipy.stats import gaussian_kde
 def animate_MCMC_walk(DigitalTwin, X_train, filename=None, include_burn=True, step=1, max_frames=300,
                       tail=10, extra_point=None, extra_point_name='Extra point', map=False,
                       custom_xlim=None, custom_ylim=None, fps=12, end_pause=3.0, dpi=100, n_grid=150,
-                      max_prior_samples=1000, max_kde_samples=3000, running_mean='all', random_seed=0):
+                      max_prior_samples=1000, max_kde_samples=3000, running_mean='all', random_seed=0,
+                      show_history=True):
     ''' Animate the random walk of the MCMC walkers in a pairplot-like grid.
 
-        Off-diagonal panels: prior samples (grey, static), current walker positions
-        (blue) with fading tails of their last steps, and the running mean of the
-        walkers (red). Diagonal panels: prior density (grey, static), the density (KDE)
+        Off-diagonal panels: prior samples (grey, static), every position the walkers
+        have visited so far (pale blue, stays in place, so at the end the whole walk -
+        burn-in and sampling - is visible; burn-in visits are paler than sampling
+        visits), current walker positions (blue) with fading tails of their last
+        steps, and the running mean of the walkers (red). Diagonal panels: prior density (grey, static), the density (KDE)
         of the walkers - current positions during burn-in, all samples drawn so far
         during sampling - and the running mean as a vertical red line.
 
@@ -44,6 +47,9 @@ def animate_MCMC_walk(DigitalTwin, X_train, filename=None, include_burn=True, st
             Use every step-th MCMC iteration as a frame, by default 1.
         max_frames : int or None, optional
             Upper bound on the number of frames; step is increased if needed, by default 300.
+            Skipping frames never skips samples: the visited positions of every
+            iteration (also those between two frames) are drawn. None gives one
+            frame per iteration.
         tail : int, optional
             Number of previous steps drawn as a trail behind each walker, by default 10
             (0 disables the trails).
@@ -77,6 +83,9 @@ def animate_MCMC_walk(DigitalTwin, X_train, filename=None, include_burn=True, st
             of MCMC_plot.
         random_seed : int, optional
             Seed for subsampling the prior.
+        show_history : bool, optional
+            Keep every visited position on the plot (pale), by default True. False
+            shows only the current walkers and their tails.
 
         Returns
         -------
@@ -165,11 +174,17 @@ def animate_MCMC_walk(DigitalTwin, X_train, filename=None, include_burn=True, st
     posterior_color = '#1a80bb'
     MAP_color = '#ea801c'
     tail_rgb = matplotlib.colors.to_rgb(posterior_color)
+    # visited positions in a light tint of the walker colour: even where many overlap they stay
+    # paler than the current walkers, so the new points remain visible on top of the history
+    visit_rgb = tuple(0.45 * c + 0.55 for c in tail_rgb)
+    burn_visit_rgba = (*visit_rgb, 0.12)                 # visited during burn-in: palest
+    main_visit_rgba = (*visit_rgb, 0.35)                 # visited during sampling: pale
+    step_rgba = np.array([burn_visit_rgba] * n_burn + [main_visit_rgba] * (n_steps - n_burn))
 
     # ------------------------------------------------ figure in the pairplot layout
     fig, axes = plt.subplots(d, d, figsize=(2.5 * d, 2.5 * d), squeeze=False, dpi=dpi)
     dynamic = []                                           # artists redrawn every frame
-    walkers, tails, means, dens, mean_lines = {}, {}, {}, {}, {}
+    walkers, tails, means, dens, mean_lines, visited = {}, {}, {}, {}, {}, {}
 
     for i in range(d):
         for j in range(d):
@@ -178,18 +193,28 @@ def animate_MCMC_walk(DigitalTwin, X_train, filename=None, include_burn=True, st
             if i != j:
                 ax.set_ylim(ylims[i])
                 ax.scatter(prior[:, j], prior[:, i], s=6, color=prior_color, alpha=0.5, linewidth=0, zorder=1)
+                if show_history:                           # positions visited so far (accumulate)
+                    visited[i, j] = ax.scatter(np.empty(0), np.empty(0), s=4, linewidths=0, zorder=1.5,
+                                               animated=True)
                 if tail > 0:
                     tails[i, j] = LineCollection([], linewidths=0.8, zorder=2, animated=True)
                     ax.add_collection(tails[i, j])
                     dynamic.append((ax, tails[i, j]))
                 walkers[i, j] = ax.scatter(np.full(n_walkers, np.nan), np.full(n_walkers, np.nan),
-                                           s=12, color=posterior_color, zorder=3, animated=True)
-                means[i, j], = ax.plot([], [], 'o', color='red', ms=4, zorder=5, animated=True)
+                                           s=14, color=posterior_color, edgecolors='white', linewidths=0.4,
+                                           zorder=3, animated=True)
+                means[i, j], = ax.plot([], [], 'o', color='red', ms=5, mec='white', mew=0.6, zorder=5,
+                                       animated=True)
                 dynamic += [(ax, walkers[i, j]), (ax, means[i, j])]
+                # redrawn every frame so the growing history never covers them
                 if map_p is not None:
-                    ax.plot(map_p[j], map_p[i], 'o', color=MAP_color, ms=4, zorder=6)
+                    mk, = ax.plot(map_p[j], map_p[i], 'o', color=MAP_color, ms=5, mec='white', mew=0.6,
+                                  zorder=6, animated=True)
+                    dynamic.append((ax, mk))
                 if extra_p is not None:
-                    ax.plot(extra_p[j], extra_p[i], 'o', color='purple', ms=4, zorder=6)
+                    mk, = ax.plot(extra_p[j], extra_p[i], 'o', color='purple', ms=5, mec='white', mew=0.6,
+                                  zorder=6, animated=True)
+                    dynamic.append((ax, mk))
             else:
                 g = grids[i]
                 ax.set_ylim(0, diag_max[i])
@@ -219,7 +244,16 @@ def animate_MCMC_walk(DigitalTwin, X_train, filename=None, include_burn=True, st
 
     legend_elements = [
         Line2D([0], [0], marker='o', color='w', markerfacecolor=prior_color, markersize=8, label='Prior'),
-        Line2D([0], [0], marker='o', color='w', markerfacecolor=posterior_color, markersize=8, label='Walkers'),
+    ]
+    if show_history and n_burn > 0:
+        legend_elements.append(Line2D([0], [0], marker='o', color='w', markerfacecolor=visit_rgb, alpha=0.45,
+                                      markersize=8, label='Visited (burn-in)'))
+    if show_history:
+        legend_elements.append(Line2D([0], [0], marker='o', color='w', markerfacecolor=visit_rgb, alpha=0.9,
+                                      markersize=8, label='Visited (sampling)' if n_burn > 0 else 'Visited'))
+    legend_elements += [
+        Line2D([0], [0], marker='o', color='w', markerfacecolor=posterior_color, markersize=8,
+               label='Current walkers'),
         Line2D([0], [0], marker='o', color='w', markerfacecolor='red', markersize=8, label='Running mean'),
     ]
     if map_p is not None:
@@ -228,13 +262,29 @@ def animate_MCMC_walk(DigitalTwin, X_train, filename=None, include_burn=True, st
     if extra_p is not None:
         legend_elements.append(Line2D([0], [0], marker='o', color='w', markerfacecolor='purple',
                                       markersize=8, label=extra_point_name))
-    fig.legend(handles=legend_elements, loc='upper right', bbox_to_anchor=(0.995, 0.995),
-               ncol=min(3, len(legend_elements)), fontsize=8, frameon=False)
-    title = fig.text(0.01, 0.985, '', ha='left', va='top', fontsize=11, animated=True)
+    # title band on top, legend band below the grid: they can't overlap each other or the panels
+    fig_w, fig_h = fig.get_size_inches()
+    ncol = max(1, min(len(legend_elements), int(fig_w // 1.45)))
+    n_rows = int(np.ceil(len(legend_elements) / ncol))
+    legend_band = (0.22 * n_rows + 0.15) / fig_h
+    title_band = 0.45 / fig_h
+    fig.legend(handles=legend_elements, loc='lower center', bbox_to_anchor=(0.5, 0.06 / fig_h),
+               ncol=ncol, fontsize=8, frameon=False, handletextpad=0.3, columnspacing=1.2)
+    title = fig.text(0.5, 1 - 0.12 / fig_h, '', ha='center', va='top', fontsize=11, animated=True)
     dynamic.append((None, title))
-    fig.tight_layout(rect=(0, 0, 1, 0.9))
+    fig.tight_layout(rect=(0, legend_band, 1, 1 - title_band), w_pad=0.6, h_pad=0.6)
 
     tail_alpha = np.linspace(0.05, 0.5, max(tail, 1))
+
+    # ------------------------------------------------ visited positions
+    def set_history(first, last):
+        ''' Visited positions of the iterations first..last (inclusive) into the history scatters. '''
+        if not show_history:
+            return
+        colors = np.repeat(step_rgba[first:last + 1], n_walkers, axis=0)
+        for (i, j), sc in visited.items():
+            sc.set_offsets(chain[first:last + 1][:, :, [j, i]].reshape(-1, 2))
+            sc.set_facecolor(colors)
 
     # ------------------------------------------------ frame update
     def update(t):
@@ -244,6 +294,7 @@ def animate_MCMC_walk(DigitalTwin, X_train, filename=None, include_burn=True, st
             title.set_text(f'MCMC sampling: step {k + 1}/{main.shape[0]}')
         else:
             title.set_text(f'MCMC burn-in: step {t + 1}/{n_burn}')
+        title.set_color('#555555' if t < n_burn else 'black')
 
         t0 = max(0, t - tail)
         for (i, j), sc in walkers.items():
@@ -276,18 +327,34 @@ def animate_MCMC_walk(DigitalTwin, X_train, filename=None, include_burn=True, st
 
     # ------------------------------------------------ interactive: FuncAnimation with blitting
     if filename is None:
-        return FuncAnimation(fig, update, frames=frames, interval=1000 / fps, blit=True,
-                             init_func=lambda: [a for _, a in dynamic],
+        history_artists = list(visited.values())
+
+        def update_interactive(t):
+            set_history(0, t)
+            return history_artists + update(t)
+
+        return FuncAnimation(fig, update_interactive, frames=frames, interval=1000 / fps, blit=True,
+                             init_func=lambda: history_artists + [a for _, a in dynamic],
                              repeat=True, repeat_delay=int(1000 * end_pause))
 
     # ------------------------------------------------ file: fast blitted rendering
     canvas = fig.canvas if hasattr(fig.canvas, 'copy_from_bbox') else FigureCanvasAgg(fig)
     canvas.draw()                                       # static background once
-    background = canvas.copy_from_bbox(fig.bbox)
+    clean_background = canvas.copy_from_bbox(fig.bbox)
     width, height = canvas.get_width_height()
+    state = {'background': clean_background, 'last': -1}
+
+    def reset():
+        state['background'], state['last'] = clean_background, -1
 
     def render(t):
-        canvas.restore_region(background)
+        canvas.restore_region(state['background'])
+        if show_history and t > state['last']:
+            # draw only the iterations since the previous frame, then keep them in the background
+            set_history(state['last'] + 1, t)
+            for (i, j), sc in visited.items():
+                axes[i, j].draw_artist(sc)
+            state['background'], state['last'] = canvas.copy_from_bbox(fig.bbox), t
         update(t)
         for ax, artist in dynamic:
             (ax if ax is not None else fig).draw_artist(artist)
@@ -297,6 +364,7 @@ def animate_MCMC_walk(DigitalTwin, X_train, filename=None, include_burn=True, st
         from PIL import Image
         # shared palette from the first and last frame (burn-in and sampling colours)
         ref = np.concatenate([render(frames[0]), render(frames[-1])], axis=0)
+        reset()                                                # start the real frames from a clean plot
         palette = Image.fromarray(ref).quantize(colors=256, method=Image.Quantize.MEDIANCUT)
         images = [Image.fromarray(render(t)).quantize(palette=palette, dither=Image.Dither.NONE)
                   for t in frames]

@@ -3,6 +3,32 @@ import pandas as pd
 import seaborn as sns
 from matplotlib.lines import Line2D
 
+
+def _finalize_pairplot_layout(grid, legend_elements, title):
+    ''' Layout-only helper: puts the title above the grid and a horizontal legend
+        below it, outside every panel, and spaces the panels so tick labels don't collide.
+        Does not change anything that is plotted. '''
+    figure = grid.figure
+    n_rows, n_cols = grid.axes.shape
+
+    # seaborn widens the figure to make room for its own (removed) legend;
+    # restore the original panel aspect so that space isn't left empty
+    width, height = figure.get_size_inches()
+    figure.set_size_inches(height * n_cols / n_rows, height)
+
+    # constrained layout keeps the title, legend and labels from overlapping the panels
+    figure.set_layout_engine('constrained')
+    figure.get_layout_engine().set(w_pad=0.04, h_pad=0.04, wspace=0.06, hspace=0.06)
+
+    # one row if it fits the figure width, otherwise wrap onto two rows
+    n_items = len(legend_elements)
+    fig_width = figure.get_size_inches()[0]
+    ncol = n_items if fig_width >= 1.45 * n_items else -(-n_items // 2)
+
+    figure.suptitle(title, fontsize='large')
+    figure.legend(handles=legend_elements, loc='outside lower center', ncol=ncol,
+                  frameon=False, handletextpad=0.3, columnspacing=1.2)
+
 def posterior_plot(model_obj, mdn_samples, extra_point=None, extra_point_name='Extra point', map_point=None,
                    X_train=None):
     ''' Create overlaid pairplot of prior and posterior samples with highlighted points.
@@ -101,7 +127,5 @@ def posterior_plot(model_obj, mdn_samples, extra_point=None, extra_point_name='E
 
     if fig._legend is not None:
         fig._legend.remove()
-    fig.fig.legend(handles=legend_elements, loc='lower right', bbox_to_anchor=(0.95, 0.95))
-
-    plt.suptitle('Prior and Posterior Distributions', y=1.02)
+    _finalize_pairplot_layout(fig, legend_elements, 'Prior and Posterior Distributions')
     return fig

@@ -4,6 +4,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.patches import Patch
 from matplotlib.lines import Line2D
+from matplotlib.transforms import offset_copy
 from scipy.special import ndtr
 
 
@@ -123,16 +124,17 @@ def plot_effect_alert(d2_ref, d2_mon, marg_ref, marg_mon, limit, alpha, z_single
                    label=f'Limit $\\chi^2_{{{D}}}$, $\\alpha$={alpha:g}')
     ax_r.set_yscale('log')
     ax_r.set_ylabel('Distance $d^2 = \\sum_j w_j^2$')
-    ax_r.set_title('Reference', loc='left', fontsize=10, color=REFERENCE_COLOR)
+    ax_r.set_title('Reference', loc='left', fontsize=10, color=REFERENCE_COLOR, pad=16)
     _format_x(ax_r, x_ref, 3)
     _format_x(ax_d, x_mon, 6)
     plt.setp(ax_d.get_yticklabels(), visible=False)
-    ax_d.legend(loc='lower right', fontsize=8, frameon=True, facecolor=SURFACE, edgecolor=GRID,
-                framealpha=0.95, labelcolor=INK)
+    # legend in its own row between the title and the axes, so it never hides points
+    ax_d.legend(loc='lower left', bbox_to_anchor=(0, 1.0), ncol=3, fontsize=8, frameon=False, labelcolor=INK,
+                borderaxespad=0.1, handletextpad=0.4, columnspacing=1.5)
     ratio_ref, ratio_mon = float((d2_ref.to_numpy() > limit).mean()), float(outliers.mean())
     ax_d.set_title(f"Monitoring  ·  {'ALERT' if alert else 'No alert'}: {ratio_mon:.1%} outliers "
                    f"(reference {ratio_ref:.1%}, expected {alpha:.1%}, threshold {threshold_ratio:.1%})",
-                   loc='left', fontsize=10, color=CRITICAL_COLOR if alert else INK)
+                   loc='left', fontsize=10, color=CRITICAL_COLOR if alert else INK, pad=16)
 
     # ---- marginal scores per output ----------------------------------------
     names = list(marg_mon.columns)
@@ -171,7 +173,8 @@ def plot_effect_alert(d2_ref, d2_mon, marg_ref, marg_mon, limit, alpha, z_single
     ax_box.legend(handles=[Patch(color=REFERENCE_COLOR, label='Reference'),
                            Patch(color=MONITORING_COLOR, label='Monitoring'),
                            Line2D([], [], color=INK_SECONDARY, linestyle='--', label=f'Limit $\\pm${z_single:.2f}')],
-                  fontsize=8, frameon=False, labelcolor=INK, ncol=3, loc='best')
+                  fontsize=8, frameon=False, labelcolor=INK, ncol=3, loc='lower right', bbox_to_anchor=(1, 1.0),
+                  borderaxespad=0.1)
 
     # ---- percentiles ----------------------------------------------------------
     bins = np.linspace(0, 1, 21)
@@ -186,7 +189,9 @@ def plot_effect_alert(d2_ref, d2_mon, marg_ref, marg_mon, limit, alpha, z_single
     ax_u.set_xlabel('Percentile $u = \\Phi(z_j)$, all outputs')
     ax_u.set_ylabel('Density')
     ax_u.set_title('Percentiles (flat = healthy)', loc='left', fontsize=10, color=INK)
-    ax_u.legend(fontsize=8, frameon=False, labelcolor=INK)
+    # legend below the x label, outside the histogram
+    ax_u.legend(fontsize=8, frameon=False, labelcolor=INK, ncol=2, loc='upper center', bbox_to_anchor=(0.5, 0),
+                bbox_transform=offset_copy(ax_u.transAxes, fig=fig, y=-30, units='points'), columnspacing=1.0)
 
     plt.close(fig)
     return fig

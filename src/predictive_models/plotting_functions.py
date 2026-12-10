@@ -1,5 +1,7 @@
 import numpy as np
 import matplotlib.pyplot as plt
+import matplotlib.patheffects as path_effects
+from matplotlib.ticker import MaxNLocator
 import pandas as pd
 import shap
 
@@ -99,7 +101,7 @@ def plot_shap_single_waterfall(model, silent, q, param_name):
     sorted_bar_lengths = [bar_lengths[i] for i in sorted_indices]
     colors = ['#E53935' if val >= 0 else '#1E88E5' for val in sorted_bar_lengths]
 
-    fig, ax = plt.subplots()
+    fig, ax = plt.subplots(figsize=(8, 5), layout='constrained')
     bar_height = 0.915
     x_min = min(min(expected_value + np.cumsum(sorted_bar_lengths)), expected_value)
     x_max = max(max(expected_value + np.cumsum(sorted_bar_lengths)), expected_value)
@@ -231,7 +233,8 @@ def plot_shap_multiple_waterfalls(model, silent, q, param_name=None, show_param_
     sorted_all_labels = np.take_along_axis(all_labels, sorted_indices, axis=0)
     sorted_bar_lengths = np.take_along_axis(all_bar_lengths, sorted_indices, axis=0)
     
-    fig, ax = plt.subplots(figsize=(num_params*1.8, 5))
+    # minimum width so the title and group labels fit when there are only a few QoIs
+    fig, ax = plt.subplots(figsize=(max(num_params*1.8, 6), 5), layout='constrained')
     
     bar_width = (1-0.2)/num_features
     x_pos = np.arange(num_features * num_params)
@@ -283,7 +286,8 @@ def plot_shap_multiple_waterfalls(model, silent, q, param_name=None, show_param_
             sign = '+' if height >= 0 else ''
             text_x_correction = y_range*0.03 if height >= 0 else -y_range*0.03
             ax.text(x, (bottom+height) + text_x_correction, f'{sign}{height:.2f}', rotation=90, ha='center', 
-                    va='bottom' if height >= 0 else 'top', color=color, fontsize=9)
+                    va='bottom' if height >= 0 else 'top', color=color, fontsize=9,
+                    path_effects=[path_effects.withStroke(linewidth=2.5, foreground='white')])
             
         
         if show_param_values:
@@ -296,17 +300,27 @@ def plot_shap_multiple_waterfalls(model, silent, q, param_name=None, show_param_
 
     x_pos = [item for sublist in br for item in sublist]
     ax.set_xticks(x_pos)
-    ax.set_xticklabels(sorted_all_labels.flatten(), rotation=45, fontsize=10)
+    ax.set_xticklabels(sorted_all_labels.flatten(), rotation=45, ha='right', rotation_mode='anchor', fontsize=10)
     
     br = np.array(br)
     group_labels = QoI_names
     group_positions = np.mean(br, axis=0)
 
+    # group (QoI) labels go just below the rotated tick labels instead of on top of them
+    renderer = fig.canvas.get_renderer()
+    tick_label_height = max((t.get_window_extent(renderer).height for t in ax.get_xticklabels()), default=0)
+    group_label_offset = tick_label_height * 72 / fig.dpi + 12      # in points
     for pos, label in zip(group_positions, group_labels):
-        ax.text(pos, y_min - y_range_ratio*2, label, ha='center', fontsize=10, fontweight='bold')
+        ax.annotate(label, xy=(pos, 0), xycoords=('data', 'axes fraction'),
+                    xytext=(0, -group_label_offset), textcoords='offset points',
+                    ha='center', va='top', fontsize=10, fontweight='bold', annotation_clip=False)
     ax.set_ylabel("Prediction with SHAP Value Impact")
     ax.set_title(title, fontsize=14)
-    ax.legend()
+    # legend outside the axes, on the right; widen the figure so the bars keep their space
+    legend = ax.legend(loc='upper left', bbox_to_anchor=(1.01, 1), frameon=False, fontsize=9)
+    legend_width = legend.get_window_extent(renderer).width / fig.dpi
+    fig_width, fig_height = fig.get_size_inches()
+    fig.set_size_inches(fig_width + legend_width + 0.2, fig_height)
     ax.set_xlim(min(x_pos) - 2*bar_width, max(x_pos) + 2*bar_width)
 
     return fig
@@ -362,9 +376,9 @@ def plot_effects(effects, xticks=True):
         matplotlib.figure.Figure
             Figure showing plotted effects. '''
     
-    fig, ax = plt.subplots(figsize=(8, 6))
+    fig, ax = plt.subplots(figsize=(8, 6), layout='constrained')
     ax.plot(effects.transpose())
-    ax.set_title('Predictions with Subtraced Effects', fontsize=16)
+    ax.set_title('Predictions with Subtracted Effects', fontsize=16)
     if not xticks:
         ax.set_xticklabels([])
     ax.set_xlabel('Predicted features', fontsize=12)
@@ -381,13 +395,18 @@ def plot_sobol_sensitivity(sobol_index, y, param_name=None):
         y : pandas.DataFrame
             Quantity of interest (QoI) data.
         param_name : str or None, optional
-            Specific parameter or mode to plot sensitivities for.
+            Specific parameter or mode to plot sensitivities for. If None and y has
+            only one output, that output is used (pie chart).
 
         Returns
         -------
         matplotlib.figure.Figure
             Figure object of the plotted sensitivities. '''
     
+    # a single output: plot its pie chart instead of a stackplot with only one point
+    if param_name is None and y.shape[1] == 1:
+        param_name = y.columns[0]
+
     y_var = np.broadcast_to(y.var(axis=0).to_numpy().reshape(-1, 1), sobol_index.shape)
     y_var_df = pd.DataFrame(y_var, columns=sobol_index.columns, index=sobol_index.index)
     partial_variance = np.multiply(sobol_index, y_var)
@@ -400,7 +419,7 @@ def plot_sobol_sensitivity(sobol_index, y, param_name=None):
     if param_name == 'freq':
         f_modes = [mode for mode in partial_variance.index if mode.startswith('f')]
         num_plots = len(f_modes)
-        fig, axes = plt.subplots(1, num_plots, figsize=(5 * num_plots, 5))
+        fig, axes = plt.subplots(1, num_plots, figsize=(5 * num_plots, 5), layout='constrained')
 
         if num_plots == 1:
             axes = [axes]
@@ -412,7 +431,7 @@ def plot_sobol_sensitivity(sobol_index, y, param_name=None):
             df[df < 0] = 0
             df['percentage'] = df[mode] / df[mode].sum()
             under_threshold = df.loc[df['percentage'] < threshold].sum()
-            remaining = [y_var_df.loc[mode][0], 1] - df.sum()
+            remaining = [y_var_df.loc[mode].iloc[0], 1] - df.sum()
             others = under_threshold + remaining
             colors['others'] = color_map[-1]
             df = df[df['percentage'] >= threshold]
@@ -425,7 +444,7 @@ def plot_sobol_sensitivity(sobol_index, y, param_name=None):
             axes[i].set_title(f"Sobol sensitivity for: {mode}", fontsize=12)
         return fig
 
-    fig, ax = plt.subplots(figsize=(8, 6))
+    fig, ax = plt.subplots(figsize=(8, 6), layout='constrained')
     if param_name in partial_variance.index:
         threshold = 0.01
         loc_par_var = partial_variance.loc[param_name]
@@ -433,11 +452,13 @@ def plot_sobol_sensitivity(sobol_index, y, param_name=None):
         df[df < 0] = 0
         df['percentage'] = df[param_name] / df[param_name].sum()
         under_threshold = df.loc[df['percentage'] < threshold].sum()
-        remaining = [y_var_df.loc[param_name][0], 1] - df.sum()
+        remaining = [y_var_df.loc[param_name].iloc[0], 1] - df.sum()
         others = under_threshold + remaining
         colors['others'] = color_map[-1]
         df = df[df['percentage'] >= threshold]
         df.loc['others'] = others
+        if df.loc['others']['percentage'] < 1e-06:
+            df.drop(index='others', inplace=True)
         pie_colors = [colors[x] for x in df.index]
 
         ax.set_title(f"Sobol sensitivity for: {param_name}", fontsize=16)
@@ -459,6 +480,7 @@ def plot_sobol_sensitivity(sobol_index, y, param_name=None):
     stackplot_colors = [colors[col] for col in y_var_df.columns]
     ax.stackplot(modes, partial_variance.to_numpy().transpose(), alpha=0.5, labels=partial_variance.columns, colors=stackplot_colors)
     ax.tick_params(axis='x', labelrotation=90)
+    ax.xaxis.set_major_locator(MaxNLocator(nbins=30, integer=True))   # at most ~30 labels, so they stay readable
     ax.set_xlim((0, timesteps - 1))
     ax.set_xlabel(y_label, fontsize=14)
     ax.set_ylabel('Variance', fontsize=14)
