@@ -18,7 +18,7 @@ def animate_MCMC_walk(DigitalTwin, X_train, filename=None, include_burn=True, st
                       tail=10, extra_point=None, extra_point_name='Extra point', map=False,
                       custom_xlim=None, custom_ylim=None, fps=12, end_pause=3.0, dpi=100, n_grid=150,
                       max_prior_samples=1000, max_kde_samples=3000, running_mean='all', random_seed=0,
-                      show_history=True):
+                      show_history=True, title_prefix=None):
     ''' Animate the random walk of the MCMC walkers in a pairplot-like grid.
 
         Off-diagonal panels: prior samples (grey, static), every position the walkers
@@ -86,6 +86,9 @@ def animate_MCMC_walk(DigitalTwin, X_train, filename=None, include_burn=True, st
         show_history : bool, optional
             Keep every visited position on the plot (pale), by default True. False
             shows only the current walkers and their tails.
+        title_prefix : str, optional
+            Text put in front of the frame title, e.g. 'Model 2' gives
+            'Model 2 – MCMC sampling: step 10/350'. By default None (no prefix).
 
         Returns
         -------
@@ -287,13 +290,15 @@ def animate_MCMC_walk(DigitalTwin, X_train, filename=None, include_burn=True, st
             sc.set_facecolor(colors)
 
     # ------------------------------------------------ frame update
+    prefix = f'{title_prefix} \u2013 ' if title_prefix else ''
+
     def update(t):
         cur = chain[t]
         if t >= n_burn:
             k = t - n_burn
-            title.set_text(f'MCMC sampling: step {k + 1}/{main.shape[0]}')
+            title.set_text(f'{prefix}MCMC sampling: step {k + 1}/{main.shape[0]}')
         else:
-            title.set_text(f'MCMC burn-in: step {t + 1}/{n_burn}')
+            title.set_text(f'{prefix}MCMC burn-in: step {t + 1}/{n_burn}')
         title.set_color('#555555' if t < n_burn else 'black')
 
         t0 = max(0, t - tail)

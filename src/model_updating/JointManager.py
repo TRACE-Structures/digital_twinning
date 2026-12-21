@@ -7,6 +7,7 @@ import time
 import numpy as np
 from scipy.optimize import minimize
 from .plotting_functions import multimodel_MCMC_plot
+from .mcmc_animation import animate_MCMC_walk
 
 
 import warnings
@@ -249,6 +250,7 @@ class JointManager:
 
         print('Burning period')
         state = sampler.run_mcmc(p0, nburn, progress = progress)
+        self.burn_chain = sampler.get_chain().copy()     # stored for the walk animation
         sampler.reset()
 
         print('MCMC running')
@@ -605,3 +607,79 @@ class JointManager:
         
         figs = multimodel_MCMC_plot(self, extra_point=extra_point, extra_point_name=extra_point_name, map_point=map_point, model_names=model_names, formatted_param_names=formatted_param_names, map_kwargs=map_kwargs)
         return figs
+
+    def animate_MCMC(self, model_index, X_train=None, filename=None, map_kwargs=None, model_name=None,
+                     **anim_kwargs):
+        """ Animate the MCMC random walk of the joint update for one chosen model
+
+            The joint walkers are projected onto the parameters of model `model_index`
+            (its slice self.indices[model_index] of the joint germ vector, mapped with
+            that model's own germ2variable) and passed to mcmc_animation.animate_MCMC_walk,
+            so the layout and all defaults are the same as DigitalTwin.animate_MCMC.
+
+            Parameters
+            ----------
+            model_index : int
+                Index of the model in self.models
+            X_train : array_like or DataFrame, optional
+                Prior samples in the physical parameters of the model. By default 1000
+                samples of models[model_index].Q (as in plot_multimodel_MCMC)
+            filename : str, optional
+                '.gif' or '.mp4' file to write; None returns a FuncAnimation
+            map_kwargs : dict, optional
+                Passed to get_MAP_by_model (refine, n_starts, space) when map=True
+            model_name : str, optional
+                Name shown in the frame title, by default 'Model {model_index + 1}'
+                (as in plot_multimodel_MCMC). Ignored if title_prefix is given.
+            **anim_kwargs :
+                Any other argument of animate_MCMC_walk (include_burn, step, max_frames,
+                tail, extra_point, map, fps, ...), with the same defaults
+
+            Returns
+            -------
+            str or matplotlib.animation.FuncAnimation
+                See animate_MCMC_walk """
+
+        if getattr(self, 'sampler', None) is None:
+            raise RuntimeError('Run update() before animating the MCMC walk')
+        if not -len(self.models) <= model_index < len(self.models):
+            raise IndexError(f'model_index {model_index} out of range for {len(self.models)} models')
+        model_index = model_index % len(self.models)
+        if X_train is None:
+            X_train = self.models[model_index].Q.sample(1000)
+        if anim_kwargs.get('title_prefix') is None:
+            anim_kwargs['title_prefix'] = model_name if model_name is not None else f'Model {model_index + 1}'
+        view = _ModelWalkView(self, model_index, map_kwargs)
+        return animate_MCMC_walk(view, X_train, filename=filename, **anim_kwargs)
+
+
+class _SlicedSampler:
+    """ emcee sampler restricted to some columns of the parameter vector (read-only) """
+
+    def __init__(self, sampler, idx):
+        self._sampler = sampler
+        self._idx = list(idx)
+
+    def get_chain(self, flat=False, **kwargs):
+        chain = np.asarray(self._sampler.get_chain(**kwargs))[:, :, self._idx]   # (T, W, d_model)
+        return chain.reshape(-1, len(self._idx)) if flat else chain
+
+    def get_log_prob(self, **kwargs):
+        return self._sampler.get_log_prob(**kwargs)      # joint log-posterior of each sample
+
+
+class _ModelWalkView:
+    """ One model's view of a JointManager run, with the attributes animate_MCMC_walk
+        reads from a DigitalTwin: model.Q, sampler.get_chain(), burn_chain, get_MAP() """
+
+    def __init__(self, joint_manager, model_index, map_kwargs=None):
+        idx = list(joint_manager.indices[model_index])
+        self.model = joint_manager.models[model_index]
+        self.sampler = _SlicedSampler(joint_manager.sampler, idx)
+        burn = getattr(joint_manager, 'burn_chain', None)
+        self.burn_chain = None if burn is None else np.asarray(burn)[:, :, idx]
+        self._jm, self._i, self._map_kwargs = joint_manager, model_index, (map_kwargs or {})
+
+    def get_MAP(self):
+        # joint MAP (cached in the JointManager), sliced and mapped to this model
+        return self._jm.get_MAP_by_model(scaled=True, **self._map_kwargs)[self._i]

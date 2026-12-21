@@ -1050,10 +1050,33 @@ class ProbabilisticModel(ABC):
         return MC.evaluate_samples(self, X, y, n_samples=n_samples, seed=seed, level=level, chunk_size=chunk_size,
                                    device=device, cache=cache, **options)
 
-    def evaluate_probabilistic(self, X_test, y_test, y_train, **kwargs):
-        """ Proper scores of the predictive distribution on a test set.
-            See model_comparison.evaluate_probabilistic. """
-        return MC.evaluate_probabilistic(self, X_test, y_test, y_train, **kwargs)
+    def evaluate_probabilistic(self, X_test, y_test, y_train, levels=(0.5, 0.8, 0.9, 0.95, 0.99), n_samples=5000,
+                               seed=0, chunk_size=512, variogram_p=0.5, conf=0.95, device=None, verbose=False,
+                               return_details=False):
+        """ Proper scores of the predictive distribution on a test set (MDN, CRPS, TabPFN, ...).
+
+            Same return format as PredictiveModel.evaluate_model. All parameters are
+            described in model_comparison.evaluate_probabilistic.
+
+            Returns
+            -------
+            list
+                [per_output, summary], or [per_output, summary, details] with
+                return_details=True.
+
+                per_output : pd.DataFrame indexed by 'Output_Name'
+                    CRPS, CRPS_norm, CRPSS, RMSE, NRMSE, MAE, NMAE, Pearson,
+                    cov_<L>, width_<L>, width_norm_<L>
+                summary : dict
+                    CRPS_norm, CRPSS, ES_norm, VS_norm, NLL_norm, NRMSE, NMAE,
+                    cov_<L>, width_norm_<L>, n_test, exact_<quantity>
+                details : dict
+                    'coverage', 'rows' (per-row scores for paired comparisons),
+                    'crps_rows', 'pit'
+        """
+        return MC.evaluate_probabilistic(self, X_test, y_test, y_train, levels=levels, n_samples=n_samples,
+                                         seed=seed, chunk_size=chunk_size, variogram_p=variogram_p, conf=conf,
+                                         device=device, verbose=verbose, return_details=return_details)
 
 
     def _output_array(self, y, what):

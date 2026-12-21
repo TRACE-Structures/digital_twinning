@@ -108,7 +108,8 @@ def style_metrics(table, level=0.95):
 
 
 def evaluate_probabilistic(model, X_test, y_test, y_train, levels=(0.5, 0.8, 0.9, 0.95, 0.99), n_samples=5000,
-                           seed=0, chunk_size=512, variogram_p=0.5, conf=0.95, device=None, verbose=False):
+                           seed=0, chunk_size=512, variogram_p=0.5, conf=0.95, device=None, verbose=False,
+                           return_details=False):
     """ Evaluate the predictive distribution on a test set with proper scores.
 
         Works for every model type and direction (forward: X = parameters,
@@ -142,20 +143,28 @@ def evaluate_probabilistic(model, X_test, y_test, y_train, levels=(0.5, 0.8, 0.9
         device : str, optional
             Device of the network passes (default: the model's predict device).
         verbose : bool
-            Print the summary and the per-output table.
+            Print the per-output table and the summary, in the style of evaluate_model.
+        return_details : bool
+            Also return a third element with the per-row data (default False).
 
         Returns
         -------
-        dict with
-            'summary'    : dict of headline numbers (mean over outputs / rows)
+        list
+            [per_output, summary] as PredictiveModel.evaluate_model, or
+            [per_output, summary, details] with return_details=True.
+
+            per_output : pd.DataFrame indexed by 'Output_Name', one row per output
+                CRPS, CRPS_norm, CRPSS, RMSE, NRMSE, MAE, NMAE, Pearson,
+                cov_<L>, width_<L>, width_norm_<L>
+            summary : dict of headline numbers (mean over outputs / rows)
                 CRPS_norm, CRPSS, ES_norm, VS_norm, NLL_norm, NRMSE, NMAE,
                 cov_<L>, width_norm_<L>, n_test, exact_<quantity>
-            'per_output' : pd.DataFrame, one row per output
-            'coverage'   : pd.DataFrame, rows (output, level): coverage, CP interval, widths
-            'rows'       : pd.DataFrame, per-test-row scores for paired comparisons
-                           (CRPS_norm, ES_norm, VS_norm, NLL_norm, SE_norm, AE_norm)
-            'crps_rows'  : pd.DataFrame (n, D), per-row normalized CRPS of every output
-            'pit'        : pd.DataFrame (n, D), PIT values (histogram: calibration)
+            details : dict
+                'coverage'  : pd.DataFrame, rows (output, level): coverage, CP interval, widths
+                'rows'      : pd.DataFrame, per-test-row scores for paired comparisons
+                              (CRPS_norm, ES_norm, VS_norm, NLL_norm, SE_norm, AE_norm)
+                'crps_rows' : pd.DataFrame (n, D), per-row normalized CRPS of every output
+                'pit'       : pd.DataFrame (n, D), PIT values (histogram: calibration)
     """
     if not hasattr(model, 'y_scaler'):
         raise RuntimeError("The model is not trained yet.")
@@ -262,10 +271,15 @@ def evaluate_probabilistic(model, X_test, y_test, y_train, levels=(0.5, 0.8, 0.9
 
     if verbose:
         print(f"\n--- Probabilistic evaluation of {type(model).__name__} ({n} test rows) ---")
+        print("\n--- Individual Output Metrics (Table) ---")
+        print(per.round(3))
+        print("\n--- Summary Metrics ---")
         for key, value in summary.items():
-            print(f"{key}: {value:.4f}" if isinstance(value, float) else f"{key}: {value}")
-        print(per.round(4))
+            print(f"{key}: {value:.3f}" if isinstance(value, float) else f"{key}: {value}")
 
-    return {'summary': summary, 'per_output': per, 'coverage': coverage, 'rows': rows,
-            'crps_rows': pd.DataFrame(crps_norm, index=index, columns=names),
-            'pit': pd.DataFrame(pit, index=index, columns=names)}
+    if not return_details:
+        return [per, summary]
+    details = {'coverage': coverage, 'rows': rows,
+               'crps_rows': pd.DataFrame(crps_norm, index=index, columns=names),
+               'pit': pd.DataFrame(pit, index=index, columns=names)}
+    return [per, summary, details]
