@@ -22,21 +22,60 @@ class Marginal:
         All methods return float64 numpy arrays.
     """
     def cdf(self, y):                  # (n,) -> (n,)
+        """Evaluate cumulative probabilities.
+
+        Parameters
+        ----------
+        y : array-like, shape (n_rows,)
+            Values in the scaled output space.
+
+        Returns
+        -------
+        numpy.ndarray, shape (n_rows,)
+            Cumulative probabilities.
+        """
         raise NotImplementedError
 
     def icdf(self, p):                 # (T,) or (n, T) -> (n, T)
+        """Evaluate inverse cumulative probabilities.
+
+        Parameters
+        ----------
+        p : array-like
+            Probability levels in the scaled output space.
+
+        Returns
+        -------
+        numpy.ndarray
+            Quantile values corresponding to ``p``.
+        """
         raise NotImplementedError
 
     def mean(self):                    # (n,)
+        """Return the predictive mean for each input row."""
         raise NotImplementedError
 
     def median(self):                  # (n,)
+        """Return the predictive median for each input row."""
         raise NotImplementedError
 
     def variance(self):                # (n,)
+        """Return the predictive variance for each input row."""
         raise NotImplementedError
 
     def logpdf(self, y):               # (n,) -> (n,)
+        """Evaluate log probability density.
+
+        Parameters
+        ----------
+        y : array-like, shape (n_rows,)
+            Values in the scaled output space.
+
+        Returns
+        -------
+        numpy.ndarray, shape (n_rows,)
+            Log-density values.
+        """
         raise NotImplementedError
 
     def score(self, y, eps=1e-12):
@@ -74,15 +113,19 @@ class MarginalCopulaModel(ProbabilisticModel):
     _LABEL = 'MarginalCopulaModel'
 
     def _fit_context(self, X, Y, device):
+        """Build model context from scaled training inputs and outputs."""
         raise NotImplementedError
 
     def _marginal(self, context, j, X, device=None):
+        """Return the predictive marginal for one output and input rows."""
         raise NotImplementedError
 
     def _config(self):
+        """Return serializable model configuration information."""
         raise NotImplementedError     # no '.pt' format: save_model(format='pickle') only
 
     def train_and_validate(self, xi_train, yt_train, xi_val, yt_val, **params):
+        """Validate that training uses the marginal-copula interface."""
         raise NotImplementedError(f"{type(self).__name__} is not trained with a loss; use train().")
 
     def _marginals(self, features, device=None):
@@ -91,6 +134,7 @@ class MarginalCopulaModel(ProbabilisticModel):
         return [self._marginal(self.context, j, X, device) for j in range(len(self.output_names))]
 
     def _copula_factor(self):
+        """Return the Cholesky factor of the fitted Gaussian copula correlation."""
         D = len(self.output_names)
         return np.linalg.cholesky(self.copula_corr + 1e-10 * np.eye(D))
 
@@ -150,7 +194,22 @@ class MarginalCopulaModel(ProbabilisticModel):
     #  Prediction                                                          #
     # ------------------------------------------------------------------ #
     def predict(self, features, point=None, device=None):
-        """ Point prediction (physical units): mean or median of every marginal. """
+        """Predict marginal point estimates in physical units.
+
+        Parameters
+        ----------
+        features : pandas.DataFrame or array-like
+            Input rows in physical units.
+        point : {"mean", "median"}, optional
+            Point estimate used for each marginal.
+        device : str or torch.device, optional
+            Device used for model evaluation.
+
+        Returns
+        -------
+        numpy.ndarray, shape (n_rows, n_outputs)
+            Point predictions in physical output units.
+        """
         point = point or self.point_estimate
         if point not in self.POINT_ESTIMATES:
             raise ValueError(f"point must be one of {self.POINT_ESTIMATES}, got '{point}'")
@@ -158,6 +217,22 @@ class MarginalCopulaModel(ProbabilisticModel):
         return self.y_scaler.inverse_transform(z)
 
     def predict_mean_and_var(self, features, device=None):
+        """Predict marginal means and variances for physical input rows.
+
+        Parameters
+        ----------
+        features : pandas.DataFrame or array-like
+            Input rows in physical units.
+        device : str or torch.device, optional
+            Device used for model evaluation.
+
+        Returns
+        -------
+        mean : numpy.ndarray, shape (n_rows, n_outputs)
+            Marginal means in physical output units.
+        var : numpy.ndarray, shape (n_rows, n_outputs)
+            Marginal variances in physical output units.
+        """
         margs = self._marginals(features, device)
         mean = np.stack([m.mean() for m in margs], 1)
         var = np.stack([m.variance() for m in margs], 1)
@@ -177,10 +252,46 @@ class MarginalCopulaModel(ProbabilisticModel):
         return mean * scale + shift, out * scale + shift
 
     def sample(self, features, n_samples=2000, seed=None, device=None):
-        """ Joint samples (marginals from the model, dependence from the copula), shape (n, n_samples, D). """
+        """Generate joint predictive samples.
+
+        Parameters
+        ----------
+        features : pandas.DataFrame or array-like
+            Input rows in physical units.
+        n_samples : int, optional
+            Number of joint samples per input row.
+        seed : int, optional
+            Random seed used for sampling.
+        device : str or torch.device, optional
+            Device used for model evaluation.
+
+        Returns
+        -------
+        numpy.ndarray, shape (n_rows, n_samples, n_outputs)
+            Joint predictive samples in physical output units.
+        """
         return self._predictive(self._input_frame(features), n_samples, seed, device=device)[1]
 
     def inference(self, features, n_samples=2000, seed=None, device=None):
+        """Return joint predictive samples for one or more input rows.
+
+        Parameters
+        ----------
+        features : pandas.DataFrame or array-like
+            Input rows in physical units.
+        n_samples : int, optional
+            Number of joint samples per input row.
+        seed : int, optional
+            Random seed used for sampling.
+        device : str or torch.device, optional
+            Device used for model evaluation.
+
+        Returns
+        -------
+        numpy.ndarray
+            Shape ``(n_samples, n_outputs)`` for one row or
+            ``(n_rows, n_samples, n_outputs)`` for multiple rows.
+        """
         out = self.sample(features, n_samples=n_samples, seed=seed, device=device)
         return out[0] if out.shape[0] == 1 else out
 
@@ -250,12 +361,14 @@ class MarginalCopulaModel(ProbabilisticModel):
     #  Pickling: the context is rebuilt from the stored training data      #
     # ------------------------------------------------------------------ #
     def __getstate__(self):
+        """Return state without transient context that can be rebuilt."""
         state = super().__getstate__()
         for attr in self._TRANSIENT:
             state.pop(attr, None)
         return state
 
     def __setstate__(self, state):
+        """Restore state and rebuild transient marginal context."""
         self.__dict__.update(state)
         if hasattr(self, 'q_scaler'):
             self.context = self._fit_context(self.q_scaler.transform(self.samples),

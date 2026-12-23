@@ -28,3 +28,5 @@ Approaches
 .. autofunction:: empirical_score
 
 .. autofunction:: empirical_quantile_from_score
+
+.. autofunction:: reference_scores

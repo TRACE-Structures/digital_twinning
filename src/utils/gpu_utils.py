@@ -1,3 +1,5 @@
+"""Device resolution and GPU memory-management helpers."""
+
 import contextlib
 import gc
 
@@ -91,3 +93,4 @@ def rng_devices(device):
     """ CUDA device indices whose RNG state torch.random.fork_rng should save and restore. """
     device = torch.device(device)
     return [device.index] if device.type == "cuda" else []
+

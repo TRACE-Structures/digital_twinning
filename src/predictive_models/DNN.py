@@ -105,8 +105,8 @@ class DNN(PredictiveModel):
         the data and scaling stay on the CPU. After training the network is back on
         the CPU and the GPU memory is released.
 
-        Parameters:
-        -----------
+        Parameters
+        ----------
         q_train : pd.DataFrame
             Training input features
         y_train : pd.DataFrame
@@ -395,12 +395,12 @@ class DNN(PredictiveModel):
         '''
         Inversely transforms the scaled input features back to their original scale.
 
-        Parameters:
-        -----------
+        Parameters
+        ----------
         xi : np.ndarray
             Scaled input features
 
-        Returns:
+        Returns
         -------
         q : pd.DataFrame
             Original input features
@@ -413,12 +413,12 @@ class DNN(PredictiveModel):
         '''
         Inversely transforms the scaled target features back to their original scale.
 
-        Parameters:
-        -----------
+        Parameters
+        ----------
         yi : np.ndarray
             Scaled target features
 
-        Returns:
+        Returns
         -------
         y : pd.DataFrame
             Original target features
@@ -479,6 +479,7 @@ class DNN(PredictiveModel):
             }
 
             def make_activation(name):
+                """Create a PyTorch activation module for a configuration name."""
                 if name.lower() not in activation_mapping:
                     raise ValueError(f"Unknown activation '{name}'; use one of {list(activation_mapping)}")
                 return activation_mapping[name.lower()]()
@@ -515,6 +516,7 @@ class DNN(PredictiveModel):
             return next(self.parameters()).device
 
         def get_batch_ixs(self, like_tensor, batch_size=16, permute=True):
+            """Split a batch-sized tensor into indices for batched evaluation."""
             if like_tensor.shape[0] <= batch_size:
                 return torch.arange(like_tensor.shape[0]).unsqueeze(0)
             ixs = torch.randperm(like_tensor.shape[0]) if permute else torch.arange(like_tensor.shape[0])
@@ -664,18 +666,19 @@ class DNN(PredictiveModel):
             return best_state
 
         def _cpu_state(self):
+            """Return a CPU copy of the network state dictionary."""
             return {k: v.detach().to("cpu", copy=True) for k, v in self.state_dict().items()}
 
         def forward(self, x):
             '''
             Defines the forward pass of the DNN.
 
-            Parameters:
+            Parameters
             ----------
             x : torch.Tensor
                 Input tensor.
 
-            Returns:
+            Returns
             -------
             out_x : torch.Tensor
                 Output tensor after passing through the network.

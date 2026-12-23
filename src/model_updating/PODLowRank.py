@@ -53,6 +53,19 @@ class PODLowRank:
     """
 
     def __init__(self, energy=0.98, n_modes=None, scaled=False, method="svd"):
+        """Initialize POD decomposition settings.
+
+        Parameters
+        ----------
+        energy : float, optional
+            Fraction of total variance to retain.
+        n_modes : int, optional
+            Explicit number of retained modes.
+        scaled : bool, optional
+            Whether to scale projected coordinates by singular values.
+        method : {"svd", "eig"}, optional
+            Decomposition method used to compute the POD basis.
+        """
         if method not in ("svd", "eig"):
             raise ValueError("method must be 'svd' or 'eig'")
         self.energy = energy
@@ -64,8 +77,20 @@ class PODLowRank:
     def fit(self, Y):
         """Compute mu_Y, the POD basis and the projection matrix P from samples.
 
-        ``Y`` (N, m) should be the TRAINING samples only (footnote 5: the
-        covariance is estimated from samples of the response).
+        Parameters
+        ----------
+        Y : array-like, shape (n_samples, n_outputs)
+            Training response samples used to estimate the covariance.
+
+        Returns
+        -------
+        PODLowRank
+            The fitted POD decomposition.
+
+        Notes
+        -----
+        The covariance is estimated only from training samples, in accordance with
+        footnote 5 of the underlying formulation.
         """
         Y = np.asarray(Y, dtype=float)
         if Y.ndim != 2:
@@ -108,6 +133,15 @@ class PODLowRank:
         return self
 
     def _build_projection(self, Vr, sr):
+        """Build full-space projection and lifting matrices.
+
+        Parameters
+        ----------
+        Vr : numpy.ndarray, shape (n_outputs, n_modes)
+            Retained right singular vectors or eigenvectors.
+        sr : numpy.ndarray, shape (n_modes,)
+            Singular values associated with the retained modes.
+        """
         if self.scaled:
             self.P_ = Vr.T / sr[:, None]                       # Eq. (33): S_r^-1 V_r^T
             self.P_lift_ = Vr * sr[None, :]                    # V_r S_r (inverse map)
@@ -117,7 +151,18 @@ class PODLowRank:
 
     @staticmethod
     def _fix_signs(V):
-        """Make each eigenvector's largest-magnitude entry positive (reproducibility)."""
+        """Make each eigenvector's largest-magnitude entry positive.
+
+        Parameters
+        ----------
+        V : numpy.ndarray, shape (n_outputs, n_modes)
+            Eigenvectors whose signs should be standardized.
+
+        Returns
+        -------
+        numpy.ndarray, shape (n_outputs, n_modes)
+            Eigenvectors with a deterministic sign convention.
+        """
         idx = np.argmax(np.abs(V), axis=0)
         signs = np.sign(V[idx, np.arange(V.shape[1])])
         signs[signs == 0] = 1.0
@@ -125,24 +170,67 @@ class PODLowRank:
 
     # ------------------------------------------------------------ mappings
     def transform(self, Y):
-        """Y_r = P (Y - mu_Y)   (Eq. 25). Accepts (m,) or (N, m)."""
+        """Project full-space samples onto the retained POD coordinates.
+
+        Parameters
+        ----------
+        Y : array-like, shape (n_outputs,) or (n_samples, n_outputs)
+            Full-space output samples.
+
+        Returns
+        -------
+        numpy.ndarray
+            Reduced coordinates with shape ``(n_modes,)`` or
+            ``(n_samples, n_modes)``.
+        """
         Y = np.asarray(Y, dtype=float)
         return (Y - self.mu_) @ self.P_.T
 
     def inverse_transform(self, Yr):
-        """Lift reduced coordinates back to the full space: mu_Y + V_r (S_r) Y_r."""
+        """Lift reduced coordinates back to the full output space.
+
+        Parameters
+        ----------
+        Yr : array-like, shape (n_modes,) or (n_samples, n_modes)
+            Reduced POD coordinates.
+
+        Returns
+        -------
+        numpy.ndarray
+            Full-space outputs with shape ``(n_outputs,)`` or
+            ``(n_samples, n_outputs)``.
+        """
         Yr = np.asarray(Yr, dtype=float)
         return self.mu_ + Yr @ self.P_lift_.T
 
     def project_measurement(self, z_m):
-        """z_mr = P (z_m - mu_Y)."""
+        """Project a full-space measurement onto the retained POD coordinates.
+
+        Parameters
+        ----------
+        z_m : array-like, shape (n_outputs,)
+            Full-space measurement.
+
+        Returns
+        -------
+        numpy.ndarray, shape (n_modes,)
+            Projected measurement coordinates.
+        """
         return self.transform(z_m)
 
     def project_error_cov(self, C_E):
-        """C_Er = P C_E P^T.
+        """Project an error covariance into the retained POD space.
 
-        ``C_E`` may be a scalar variance, a 1-D array of variances (diagonal C_E,
-        length m), or a full (m, m) covariance matrix.
+        Parameters
+        ----------
+        C_E : float, array-like, or numpy.ndarray
+            Scalar variance, one variance per output, or a full
+            ``(n_outputs, n_outputs)`` covariance matrix.
+
+        Returns
+        -------
+        float or numpy.ndarray
+            The projected covariance, with a scalar value only for scalar input.
         """
         P = self.P_
         C_E = np.asarray(C_E, dtype=float)
@@ -154,12 +242,34 @@ class PODLowRank:
 
     # ----------------------------------------------------------- diagnostics
     def reconstruction_mae(self, Y):
-        """Mean absolute error of the low-rank reconstruction (cf. Figure 10a)."""
+        """Compute the mean absolute reconstruction error.
+
+        Parameters
+        ----------
+        Y : array-like, shape (n_samples, n_outputs)
+            Full-space output samples to reconstruct.
+
+        Returns
+        -------
+        float
+            Mean absolute difference across all reconstructed values.
+        """
         Y = np.asarray(Y, dtype=float)
         return float(np.mean(np.abs(self.inverse_transform(self.transform(Y)) - Y)))
 
     def n_modes_for(self, energy):
-        """Smallest m_r with rho_L >= energy (Eq. 24)."""
+        """Return the smallest mode count reaching a cumulative variance fraction.
+
+        Parameters
+        ----------
+        energy : float
+            Minimum cumulative variance fraction to retain.
+
+        Returns
+        -------
+        int
+            Smallest retained mode count satisfying the requested fraction.
+        """
         return int(np.searchsorted(self.cum_ratio_, energy - 1e-12) + 1)
 
 
@@ -177,11 +287,32 @@ class BlockPOD(PODLowRank):
     """
 
     def __init__(self, blocks, **pod_kwargs):
+        """Initialize independent POD decompositions for output blocks.
+
+        Parameters
+        ----------
+        blocks : list of array-like or slice
+            Output-column selections for each independent POD block.
+        **pod_kwargs : dict
+            Keyword arguments passed to each :class:`PODLowRank` instance.
+        """
         super().__init__(**pod_kwargs)
         self.blocks = blocks
         self.pod_kwargs = pod_kwargs
 
     def fit(self, Y):
+        """Fit independent POD bases and a block-diagonal projection.
+
+        Parameters
+        ----------
+        Y : array-like, shape (n_samples, n_outputs)
+            Training response samples.
+
+        Returns
+        -------
+        BlockPOD
+            The fitted block-POD decomposition.
+        """
         Y = np.asarray(Y, dtype=float)
         m = Y.shape[1]
         cols = [np.arange(m)[b] for b in self.blocks]
@@ -222,6 +353,19 @@ class ReducedGaussianLikelihood:
     """
 
     def __init__(self, pod, z_m, C_E, jitter=1e-10):
+        """Initialize a Gaussian likelihood in the POD-reduced space.
+
+        Parameters
+        ----------
+        pod : PODLowRank or BlockPOD
+            Fitted POD decomposition.
+        z_m : array-like, shape (n_outputs,)
+            Full-space measurement vector.
+        C_E : float, array-like, or numpy.ndarray
+            Full-space measurement error variance or covariance.
+        jitter : float, optional
+            Relative diagonal regularization added to the reduced covariance.
+        """
         self.pod = pod
         self.z_r = pod.project_measurement(z_m)
         C_Er = pod.project_error_cov(C_E)
@@ -233,7 +377,18 @@ class ReducedGaussianLikelihood:
         self._const = -0.5 * (logdet + C_Er.shape[0] * np.log(2.0 * np.pi))
 
     def log_likelihood(self, y_r):
-        """log L_r for reduced predictions y_r of shape (m_r,) or (B, m_r)."""
+        """Evaluate the reduced-space Gaussian log likelihood.
+
+        Parameters
+        ----------
+        y_r : array-like, shape (n_modes,) or (n_samples, n_modes)
+            Reduced-space model predictions.
+
+        Returns
+        -------
+        float or numpy.ndarray
+            Log likelihood for one prediction or a batch.
+        """
         y_r = np.asarray(y_r, dtype=float)
         res = self.z_r - y_r                                   # eps_r = z_mr - y_r
         res2 = np.atleast_2d(res)
@@ -242,18 +397,46 @@ class ReducedGaussianLikelihood:
         return out[0] if res.ndim == 1 else out
 
     def log_likelihood_full(self, y):
-        """Same, but from full-space model outputs M(S(q)) of shape (m,) or (B, m)."""
+        """Evaluate the likelihood from full-space model outputs.
+
+        Parameters
+        ----------
+        y : array-like, shape (n_outputs,) or (n_samples, n_outputs)
+            Full-space model outputs.
+
+        Returns
+        -------
+        float or numpy.ndarray
+            Log likelihood for one output or a batch.
+        """
         return self.log_likelihood(self.pod.transform(y))
 
 
 def error_std(sigma_meas, Y_true_test, Y_pred_test):
-    """Error-model standard deviation as in Eqs. (30)-(32):
+    """Compute the error-model standard deviation.
+
+    This implements Eqs. (30)-(32):
 
         sigma_E = sigma_meas + sigma_proxy,
 
-    with sigma_proxy the per-component std of the surrogate's discrepancy on test
-    data (surrogate prediction lifted back to the full space vs. the true model
-    output). Returns a length-m vector; square it to get the diagonal of C_E.
+    Parameters
+    ----------
+    sigma_meas : float or array-like
+        Direct measurement standard deviation.
+    Y_true_test : array-like, shape (n_samples, n_outputs)
+        True full-space test responses.
+    Y_pred_test : array-like, shape (n_samples, n_outputs)
+        Surrogate full-space test predictions.
+
+    Returns
+    -------
+    numpy.ndarray, shape (n_outputs,)
+        Combined per-output error standard deviation.
+
+    Notes
+    -----
+    ``sigma_proxy`` is the per-component standard deviation of the surrogate
+    discrepancy. Square the returned vector to obtain the diagonal of ``C_E``.
     """
     disc = np.asarray(Y_true_test, float) - np.asarray(Y_pred_test, float)
     return sigma_meas + disc.std(axis=0, ddof=1)

@@ -1,4 +1,7 @@
+"""Plotting utilities for predictive-model explanations and validation."""
+
 import numpy as np
+
 import matplotlib.pyplot as plt
 import matplotlib.patheffects as path_effects
 from matplotlib.ticker import MaxNLocator
@@ -492,6 +495,20 @@ def plot_sobol_sensitivity(sobol_index, y, param_name=None):
 
 
 def plot_modal_validation_errors(freq_errors, mac_errors):
+    """Plot cross-validation frequency and modal-assurance-criterion errors.
+
+    Parameters
+    ----------
+    freq_errors : array-like
+        Relative frequency errors for each modelled mode.
+    mac_errors : array-like
+        Modal assurance criterion errors for each modelled mode.
+
+    Returns
+    -------
+    matplotlib.figure.Figure
+        Figure containing frequency and MAC error boxplots.
+    """
     fig, axes = plt.subplots(1, 2)
 
     flierprops = dict(marker='.', markerfacecolor='none', markersize=1,

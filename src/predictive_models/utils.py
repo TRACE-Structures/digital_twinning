@@ -1,5 +1,8 @@
+"""Array, dataframe, and mode/node utility functions for predictive models."""
+
 from sklearn.preprocessing import FunctionTransformer
 from sklearn.preprocessing import MinMaxScaler
+
 import numpy as np
 import re
 
@@ -12,12 +15,12 @@ def identity_func(x):
     '''
     Identity function that returns the input as a NumPy array.
 
-    Parameters:
-    -----------
+    Parameters
+    ----------
     x : pd.DataFrame or np.ndarray
         Input data to be converted.
 
-    Returns:
+    Returns
     -------
     np.ndarray
         Input data as a NumPy array.    
@@ -31,12 +34,12 @@ def identity_inverse_func(x):
     '''
     Inverse identity function that returns the input as is.
 
-    Parameters:
-    -----------
+    Parameters
+    ----------
     x : np.ndarray
         Input data.
         
-    Returns:
+    Returns
     -------
     np.ndarray
         Input data as is.

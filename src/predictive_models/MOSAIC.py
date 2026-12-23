@@ -1,3 +1,5 @@
+"""MOSAIC implementation of the predictive-model interface."""
+
 import mosaictools as mosaic
 from mosaictools import Mosaic
 import numpy as np

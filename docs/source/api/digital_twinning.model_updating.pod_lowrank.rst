@@ -16,6 +16,11 @@ dominant modes of output variance.
    :show-inheritance:
    :special-members: __init__
 
+.. autoclass:: BlockPOD
+   :members:
+   :show-inheritance:
+   :special-members: __init__
+
 .. autoclass:: ReducedGaussianLikelihood
    :members:
    :show-inheritance:

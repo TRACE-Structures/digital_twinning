@@ -1,3 +1,5 @@
+"""Plotting helpers for MCMC sampling and pairwise posterior views."""
+
 import numpy as np
 import pandas as pd
 import seaborn as sns
@@ -78,6 +80,7 @@ def MCMC_plot(DigitalTwin, X_train, extra_point=None, extra_point_name='Extra po
     rng = np.random.default_rng(random_seed)
 
     def subsample(df):
+        """Subsample a dataframe for pairplot rendering when configured."""
         if max_plot_samples is None or len(df) <= max_plot_samples:
             return df
         return df.iloc[rng.choice(len(df), max_plot_samples, replace=False)]
@@ -116,6 +119,7 @@ def MCMC_plot(DigitalTwin, X_train, extra_point=None, extra_point_name='Extra po
     )
 
     def limits(custom, j, default):
+        """Resolve pairplot axis limits for one parameter."""
         if custom is None:
             return default
         value = custom.get(param_names[j]) if isinstance(custom, dict) else custom[j]

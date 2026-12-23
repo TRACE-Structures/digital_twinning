@@ -1,3 +1,5 @@
+"""Gradient-boosted-tree predictive model."""
+
 from .PredictiveModel import PredictiveModel
 import pandas as pd
 import numpy as np
@@ -13,7 +15,7 @@ class GBT(PredictiveModel):
     Supports multiple GBT implementations: scikit-learn, XGBoost, CatBoost, and LightGBM.
     Includes methods for training, prediction, evaluation, and feature importance analysis.
     
-    Attributes:
+    Attributes
     -----------
     Q : ParameterSet
         Parameter set defining the input features.
@@ -34,8 +36,8 @@ class GBT(PredictiveModel):
         '''
         Initializes the GBTModel with specified parameters.
 
-        Parameters:
-        -----------
+        Parameters
+        ----------
         Q : VariableSet
             Variable set defining the input features.
         QoI_names : str
@@ -153,8 +155,8 @@ class GBT(PredictiveModel):
         '''
         Computes SHAP values for the given query points.
 
-        Parameters:
-        -----------
+        Parameters
+        ----------
         predict_fn : callable
             Prediction function for the model.
         q : pd.DataFrame
@@ -166,7 +168,7 @@ class GBT(PredictiveModel):
         silent : bool, optional
             Whether to suppress output (default is False).
 
-        Returns:
+        Returns
         -------
         shap_values : np.ndarray
             Array of SHAP values.

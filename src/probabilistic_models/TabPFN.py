@@ -1,3 +1,5 @@
+"""TabPFN-backed marginal and copula probabilistic models."""
+
 from .MarginalCopulaModel import MarginalCopulaModel, Marginal
 import copy
 import numpy as np
@@ -36,13 +38,44 @@ def bar_icdf_grid(criterion, logits, p):
 
 
 def bar_icdf(criterion, logits, p):
+    """Evaluate quantiles for a TabPFN bar distribution.
+
+    Parameters
+    ----------
+    criterion : FullSupportBarDistribution
+        TabPFN criterion defining distribution breakpoints.
+    logits : torch.Tensor
+        Bar-distribution logits.
+    p : array-like
+        Cumulative probability levels.
+
+    Returns
+    -------
+    torch.Tensor
+        Quantiles for the requested probability levels.
+    """
     """ Per-row inverse CDF: p holds one probability per row, shape (n,). """
     p = torch.as_tensor(p, dtype=logits.dtype, device=logits.device)
     return bar_icdf_grid(criterion, logits, p[:, None])[:, 0]
 
 
 def bar_logpdf(criterion, logits, y):
-    """ Log density of every row at y, shape (n,) (criterion's forward is the NLL). """
+    """Evaluate log density for a TabPFN bar distribution.
+
+    Parameters
+    ----------
+    criterion : FullSupportBarDistribution
+        TabPFN criterion defining distribution breakpoints.
+    logits : torch.Tensor
+        Bar-distribution logits.
+    y : array-like, shape (n_rows, 1)
+        Target values.
+
+    Returns
+    -------
+    torch.Tensor, shape (n_rows,)
+        Log-density values.
+    """
     with torch.no_grad():
         return -criterion(logits, torch.as_tensor(y, dtype=logits.dtype).reshape(-1))
 
@@ -51,27 +84,43 @@ class BarMarginal(Marginal):
     """ TabPFN bar distribution (half-normal tails) of one output for n rows, scaled space, float64. """
 
     def __init__(self, logits, criterion):
+        """Initialize a TabPFN bar-distribution marginal.
+
+        Parameters
+        ----------
+        logits : torch.Tensor
+            TabPFN bar-distribution logits.
+        criterion : FullSupportBarDistribution
+            TabPFN criterion defining the distribution.
+        """
         self.logits, self.criterion = logits, criterion
 
     def _y(self, y):
+        """Convert target values to a Tensor in the marginal's dtype and shape."""
         return torch.as_tensor(np.asarray(y, dtype=float).reshape(-1, 1), dtype=self.logits.dtype)
 
     def cdf(self, y):
+        """Return cumulative probabilities for observed values."""
         return self.criterion.cdf(self.logits, self._y(y))[:, 0].double().numpy()
 
     def icdf(self, p):
+        """Return values at cumulative probability levels."""
         return bar_icdf_grid(self.criterion, self.logits, p).double().numpy()
 
     def mean(self):
+        """Return marginal mean values."""
         return self.criterion.mean(self.logits).double().numpy()
 
     def median(self):
+        """Return marginal median values."""
         return self.criterion.median(self.logits).double().numpy()
 
     def variance(self):
+        """Return marginal variance values."""
         return self.criterion.variance(self.logits).double().numpy()
 
     def logpdf(self, y):
+        """Return log probability density at observed values."""
         return bar_logpdf(self.criterion, self.logits, np.asarray(y, dtype=float)).double().numpy()
 
 
@@ -97,6 +146,7 @@ class TabPFN(MarginalCopulaModel):
 
     def __init__(self, Q, QoI_names, inverse=False, n_estimators=8, random_state=0, version='v2',
                  ignore_pretraining_limits=False):
+        """Initialize a TabPFN marginal-copula model."""
         self.Q = Q
         self.QoI_names = QoI_names
         self.inverse = inverse
@@ -120,6 +170,7 @@ class TabPFN(MarginalCopulaModel):
     #  Context and marginals (see MarginalCopulaModel)                     #
     # ------------------------------------------------------------------ #
     def _new_regressor(self, device='cpu'):
+        """Create a configured TabPFN regressor for one output."""
         from tabpfn import TabPFNRegressor
         from tabpfn.constants import ModelVersion
         return TabPFNRegressor.create_default_for_version(
@@ -127,6 +178,7 @@ class TabPFN(MarginalCopulaModel):
             random_state=self.random_state, ignore_pretraining_limits=self.ignore_pretraining_limits)
 
     def _fit_context(self, X, Y, device):
+        """Fit one TabPFN regressor for each scaled output."""
         regressors = []
         for j in range(Y.shape[1]):
             reg = self._new_regressor(device)
@@ -159,4 +211,6 @@ class TabPFN(MarginalCopulaModel):
         return logits, criterion
 
     def _marginal(self, context, j, X, device=None):
+        """Create a bar-distribution marginal for one output and inputs."""
         return BarMarginal(*self._full(context, j, X, device))
+

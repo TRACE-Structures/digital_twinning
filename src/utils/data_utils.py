@@ -1,3 +1,5 @@
+"""Small utilities for distributions and variable-set construction."""
+
 import numpy as np
 import uncertain_variables as uv
 import pyuff

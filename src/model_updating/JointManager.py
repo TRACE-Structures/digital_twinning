@@ -431,6 +431,7 @@ class JointManager:
         logp = self.sampler.get_log_prob(flat=True)
  
         def objective(theta):
+            """Evaluate the joint posterior at a parameter vector."""
             lp = self._joint_logprob(theta)
             if np.isfinite(lp) and space == 'physical':
                 lp -= self._log_abs_det_jacobian(theta)
@@ -657,14 +658,17 @@ class _SlicedSampler:
     """ emcee sampler restricted to some columns of the parameter vector (read-only) """
 
     def __init__(self, sampler, idx):
+        """Initialize a sampler view restricted to selected parameter indices."""
         self._sampler = sampler
         self._idx = list(idx)
 
     def get_chain(self, flat=False, **kwargs):
+        """Return chain samples restricted to this sampler's parameter indices."""
         chain = np.asarray(self._sampler.get_chain(**kwargs))[:, :, self._idx]   # (T, W, d_model)
         return chain.reshape(-1, len(self._idx)) if flat else chain
 
     def get_log_prob(self, **kwargs):
+        """Return joint log probabilities for the underlying sampler."""
         return self._sampler.get_log_prob(**kwargs)      # joint log-posterior of each sample
 
 
@@ -673,6 +677,7 @@ class _ModelWalkView:
         reads from a DigitalTwin: model.Q, sampler.get_chain(), burn_chain, get_MAP() """
 
     def __init__(self, joint_manager, model_index, map_kwargs=None):
+        """Initialize a sliced animation view for one joint model."""
         idx = list(joint_manager.indices[model_index])
         self.model = joint_manager.models[model_index]
         self.sampler = _SlicedSampler(joint_manager.sampler, idx)
@@ -681,5 +686,6 @@ class _ModelWalkView:
         self._jm, self._i, self._map_kwargs = joint_manager, model_index, (map_kwargs or {})
 
     def get_MAP(self):
+        """Return the maximum-a-posteriori estimate for this model."""
         # joint MAP (cached in the JointManager), sliced and mapped to this model
         return self._jm.get_MAP_by_model(scaled=True, **self._map_kwargs)[self._i]

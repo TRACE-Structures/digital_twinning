@@ -1,3 +1,5 @@
+"""Plotting helpers for mode-shape and sensor visualizations."""
+
 import matplotlib.pyplot as plt
 import matplotlib.dates as mdates
 import plotly.graph_objects as go

@@ -1,3 +1,5 @@
+"""Utilities for classifying and plotting environmental effects on structural response."""
+
 import matplotlib.dates as mdates
 import pandas as pd
 import numpy as np
@@ -26,6 +28,7 @@ GRID = '#e4e3df'
 
 
 def _style_axis(ax):
+    """Apply the standard colors and grid style to a Matplotlib axis."""
     ax.set_facecolor(SURFACE)
     ax.grid(True, color=GRID, linewidth=0.6)
     ax.set_axisbelow(True)
@@ -44,6 +47,7 @@ def _x_of(index_like, n):
 
 
 def _format_x(ax, x, max_ticks=6):
+    """Configure a datetime or measurement-number x-axis."""
     if isinstance(x, pd.DatetimeIndex):
         locator = mdates.AutoDateLocator(maxticks=max_ticks)
         ax.xaxis.set_major_locator(locator)
@@ -142,6 +146,7 @@ def plot_effect_alert(d2_ref, d2_mon, marg_ref, marg_mon, limit, alpha, z_single
     width = 0.36
 
     def box_stats(values):
+        """Compute percentile and whisker statistics for a box plot."""
         values = values[np.isfinite(values)]
         q01, q25, q50, q75, q99 = np.quantile(values, [0.01, 0.25, 0.5, 0.75, 0.99])
         return {'med': q50, 'q1': q25, 'q3': q75, 'whislo': q01, 'whishi': q99, 'fliers': []}
@@ -489,6 +494,7 @@ def plot_inputs_and_outputs_over_time(outputs, inputs, time=None, output_names=N
         raise ValueError("A duration smooth needs increasing timestamps; sort the data by time first.")
  
     def curve_values(name):
+        """Return raw or smoothed values for one input curve."""
         values = pd.Series(inputs[name].to_numpy(dtype=float), index=x if timed else None)
         if window is not None:
             values = values.rolling(window, min_periods=1, center=True).mean()
@@ -538,3 +544,4 @@ def plot_inputs_and_outputs_over_time(outputs, inputs, time=None, output_names=N
     plt.close(fig)
     return fig
  
+

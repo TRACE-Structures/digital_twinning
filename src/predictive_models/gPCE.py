@@ -1,3 +1,5 @@
+"""Gaussian-process and polynomial-chaos predictive-model implementations."""
+
 from .PredictiveModel import PredictiveModel
 from gPCE_model import GpcModel
 import numpy as np

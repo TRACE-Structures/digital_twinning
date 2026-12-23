@@ -19,6 +19,7 @@ from SALib.analyze import sobol
 
 
 def _tensor_from_bytes_on_cpu(data):
+    """Load tensor data from a byte stream with all tensors mapped to the CPU."""
     import torch
     return torch.load(io.BytesIO(data), map_location='cpu', weights_only=False)
 
@@ -26,6 +27,7 @@ def _tensor_from_bytes_on_cpu(data):
 class _CPUUnpickler(pickle.Unpickler):
     """ Unpickler that loads tensors pickled on a GPU onto the CPU. """
     def find_class(self, module, name):
+        """Resolve tensor-storage classes while loading onto the CPU."""
         if module == 'torch.storage' and name == '_load_from_bytes':
             return _tensor_from_bytes_on_cpu
         return super().find_class(module, name)
@@ -148,8 +150,8 @@ class PredictiveModel(ABC):
         '''
         Performs k-fold cross-validation for model training.
 
-        Parameters:
-        -----------
+        Parameters
+        ----------
         xi : np.ndarray
             Input features
         yt : np.ndarray
@@ -161,7 +163,7 @@ class PredictiveModel(ABC):
         **params : dict
             Additional training parameters
 
-        Returns:
+        Returns
         -------
         train_losses : list
             List of training losses for each fold
@@ -205,7 +207,7 @@ class PredictiveModel(ABC):
         '''
         Prepares the instance state for pickling by removing large training data attributes.
 
-        Returns:
+        Returns
         -------
         state : dict
             The instance state dictionary without large training data attributes.
@@ -225,8 +227,8 @@ class PredictiveModel(ABC):
         '''
         Restores the instance state from the pickled state dictionary.
 
-        Parameters:
-        -----------
+        Parameters
+        ----------
         state : dict
             The instance state dictionary to restore.
         '''
@@ -249,7 +251,7 @@ class PredictiveModel(ABC):
         moved itself to the GPU automatically) are mapped to the CPU, so the file
         also opens on machines without a GPU and never lands on a shared GPU.
 
-        Parameters:
+        Parameters
         -----------
         source : str, os.PathLike or bytes
             File path, or the bytes returned by save_model() without a name.
@@ -257,7 +259,7 @@ class PredictiveModel(ABC):
             Must be True: unpickling can run arbitrary code, so only load files
             you created yourself.
 
-        Returns:
+        Returns
         -------
         PredictiveModel
         '''
@@ -277,14 +279,14 @@ class PredictiveModel(ABC):
         '''
         Saves the SHAP explainer model to a file.
 
-        Parameters:
-        -----------
+        Parameters
+        ----------
         name : str
             The name of the file to save the SHAP explainer model.
         path : str, optional
             The directory path to save the file (default is None).
 
-        Returns:
+        Returns
         -------
         None
         '''
@@ -300,8 +302,8 @@ class PredictiveModel(ABC):
         '''
         Evaluates the predictive model using various metrics.
 
-        Parameters:
-        -----------
+        Parameters
+        ----------
         y_train : pd.DataFrame
             Training target values
         X_test : pd.DataFrame
@@ -311,7 +313,7 @@ class PredictiveModel(ABC):
         verbose : bool
             If True, prints the evaluation metrics (default is False)
 
-        Returns:
+        Returns
         -------
         list:
             List containing a DataFrame of evaluation metrics and a dictionary of model evaluation results.
@@ -464,12 +466,12 @@ class PredictiveModel(ABC):
         '''
         Computes Sobol sensitivity indices up to the specified maximum index.
 
-        Parameters:
-        -----------
+        Parameters
+        ----------
         max_index : int
             Maximum index for Sobol sensitivity (default is 1)
 
-        Returns:
+        Returns
         -------
         partial_var_df : pd.DataFrame
             DataFrame of partial variances
@@ -507,8 +509,8 @@ class PredictiveModel(ABC):
         '''
         Computes SHAP values for the model predictions.
 
-        Parameters:
-        -----------
+        Parameters
+        ----------
         q : pd.DataFrame
             Input features for SHAP value computation
         mean : bool
@@ -516,7 +518,7 @@ class PredictiveModel(ABC):
         sample_size_from_q : int or str
             Number of samples from q to use for SHAP computation or 'all' to use all samples (default is 100)
 
-        Returns:
+        Returns
         -------
         shap_values : pd.DataFrame or np.ndarray
             SHAP values or mean absolute SHAP values
@@ -544,8 +546,8 @@ class PredictiveModel(ABC):
         '''
         Subtracts the effects of specified parameters from the QoI using SHAP values.
 
-        Parameters:
-        -----------
+        Parameters
+        ----------
         q : pd.DataFrame
             Input features
         QoI : pd.DataFrame
@@ -553,7 +555,7 @@ class PredictiveModel(ABC):
         subtracted_params : list
             List of parameter names whose effects are to be subtracted
 
-        Returns:
+        Returns
         -------
         remained_effects : pd.DataFrame
             QoI values with specified parameter effects subtracted
@@ -577,14 +579,14 @@ class PredictiveModel(ABC):
         '''
         Calculates error ratios based on a threshold ratio.
 
-        Parameters:
-        -----------
+        Parameters
+        ----------
         errors : pd.DataFrame
             DataFrame of errors
         threshold_ratio : float
             Threshold ratio for error calculation
 
-        Returns:
+        Returns
         -------
         error_ratio : float
             Ratio of errors exceeding the threshold
@@ -626,7 +628,7 @@ class PredictiveModel(ABC):
         alert is raised if more than threshold_ratio of the monitoring measurements
         are outliers.
 
-        Notes:
+        Notes
         - The reference spread is that of X_train, y_train. Remained effects of the
           training data are in-sample (the model was fitted to them) and are usually
           narrower than those of new healthy data, which gives too many outliers. Pass
@@ -634,8 +636,8 @@ class PredictiveModel(ABC):
         - The reference distribution is the same for all conditions: changes of the
           scatter with the environment are not modelled (the probabilistic models do).
 
-        Parameters:
-        -----------
+        Parameters
+        ----------
         X_train : pd.DataFrame
             Healthy reference input features (preferably held-out data).
         y_train : pd.DataFrame
@@ -657,7 +659,7 @@ class PredictiveModel(ABC):
             Scores beyond the reference range: continued with the tail slope of the
             reference (default), or clipped at the most extreme reference value.
 
-        Returns:
+        Returns
         -------
         fig : matplotlib.figure.Figure
             Figure object of the plot
@@ -702,8 +704,8 @@ class PredictiveModel(ABC):
         Subtracts the effects of specified parameters (SHAP) from the reference and the
         monitoring data (see subtract_effects).
 
-        Parameters:
-        -----------
+        Parameters
+        ----------
         X_train, y_train : pd.DataFrame
             Healthy reference inputs and outputs (preferably held-out data).
         q, QoI : pd.DataFrame
@@ -719,7 +721,7 @@ class PredictiveModel(ABC):
         reference_time : str or array-like, optional
             The same for the reference rows (column of X_train or y_train).
 
-        Returns:
+        Returns
         -------
         remained_ref : pd.DataFrame
             Reference outputs after the subtraction, with the index of y_train (or reference_time).
@@ -727,6 +729,7 @@ class PredictiveModel(ABC):
             Monitoring outputs after the subtraction, with the index of QoI (or time).
         '''
         def without(frame, column):          # a time column is not a model input (SHAP)
+            """Remove a time column from a dataframe before model evaluation."""
             if isinstance(frame, pd.DataFrame) and isinstance(column, pd.Series) and column.name in frame.columns:
                 return frame.drop(columns=column.name)
             return frame
@@ -742,8 +745,8 @@ class PredictiveModel(ABC):
         Plots the remained effects over time and classifies the monitoring samples
         (see weather_effect_subtraction.plot_remained_effects_over_time).
 
-        Parameters:
-        -----------
+        Parameters
+        ----------
         remained_ref, remained_mon : pd.DataFrame
             Reference and monitoring data after the effect removal (get_remained_effects).
         outputs : list of str, optional
@@ -761,7 +764,7 @@ class PredictiveModel(ABC):
         state_column : str
             Name of the added state column (default 'state').
 
-        Returns:
+        Returns
         -------
         fig : matplotlib.figure.Figure
         monitoring_states : pd.DataFrame
@@ -776,14 +779,14 @@ class PredictiveModel(ABC):
         '''
         Plots a single SHAP waterfall plot for the model predictions.
 
-        Parameters:
-        -----------
+        Parameters
+        ----------
         X_test : pd.DataFrame
             Testing input features
         **kwargs : dict
             Additional plotting parameters
 
-        Returns:
+        Returns
         -------
         fig : matplotlib.figure.Figure
             Figure object of the plot
@@ -799,14 +802,14 @@ class PredictiveModel(ABC):
         '''
         Plots multiple SHAP waterfall plots for the model predictions.
 
-        Parameters:
+        Parameters
         -----------
         X_test : pd.DataFrame
             Testing input features
         **kwargs : dict
             Additional plotting parameters
 
-        Returns:
+        Returns
         -------
         fig : matplotlib.figure.Figure
             Figure object of the plot
@@ -822,14 +825,14 @@ class PredictiveModel(ABC):
         '''
         Plots a SHAP beeswarm plot for the model predictions.
 
-        Parameters:
+        Parameters
         -----------
         X_test : pd.DataFrame
             Testing input features
         **kwargs : dict
             Additional plotting parameters
 
-        Returns:
+        Returns
         -------
         fig : matplotlib.figure.Figure
             Figure object of the plot
@@ -845,14 +848,14 @@ class PredictiveModel(ABC):
         '''
         Plots the effects of parameters on the QoI.
 
-        Parameters:
+        Parameters
         -----------
         effects : pd.DataFrame
             DataFrame of effects
         xticks : bool
             If True, includes x-ticks in the plot (default is True)
 
-        Returns:
+        Returns
         -------
         fig : matplotlib.figure.Figure
             Figure object of the plot
@@ -865,14 +868,14 @@ class PredictiveModel(ABC):
         '''
         Creates a measurement matrix H based on provided pairs of QoI names and measured data names.
 
-        Parameters:
+        Parameters
         -----------
         pairs : list of tuples
             List of (QoI_name, measured_name) pairs indicating the mapping.
         measured_names : list
             List of names corresponding to the measured data columns.
 
-        Returns:
+        Returns
         -------
         H : np.ndarray
             Measurement matrix H with shape (len(QoI_names), len(measured_names)).
@@ -895,14 +898,14 @@ class PredictiveModel(ABC):
         '''
         Saves the data-driven model to a file or returns a byte stream.
 
-        Parameters:
+        Parameters
         -----------
         name : str, optional
             Name of the file to save the model (default is None).
         path : str, optional   
             Directory path to save the file (default is None).
 
-        Returns:
+        Returns
         -------
         None or bytes
             If name is provided, saves the model to a file. Otherwise, returns a byte stream.        
@@ -977,6 +980,7 @@ class PredictiveModel(ABC):
 
 
         def _to_label(x):
+            """Convert nested parameter labels to a readable string."""
             if isinstance(x, (list, tuple, np.ndarray)):
                 return " ".join(_to_label(e) for e in x)
             return str(x)
@@ -1015,6 +1019,7 @@ class PredictiveModel(ABC):
         d = variableset.num_variables()
 
         def _to_label(x):
+            """Convert nested parameter labels to a readable string."""
             if isinstance(x, (list, tuple, np.ndarray)):
                 return " ".join(_to_label(e) for e in x)
             return str(x)

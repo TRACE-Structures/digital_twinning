@@ -363,6 +363,7 @@ def outlier_alert(joint_ref, joint_mon, marg_ref, marg_mon, remained_ref, remain
     problematic_rows['d2'] = d2_mon[outliers]
 
     def stats(remained, marg):
+        """Summarize remained effects and marginal outlier proportions."""
         table = round(remained.describe().T, 4).reindex(columns=['25%', '50%', '75%', 'count', 'max', 'mean',
                                                                  'min', 'std'])
         table['outlier_ratio'] = (marg.abs() > z_single).mean().round(4).to_numpy()

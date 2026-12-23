@@ -1,3 +1,5 @@
+"""Base classes and shared services for probabilistic predictive models."""
+
 import asyncio
 from abc import ABC, abstractmethod
 from sklearn.model_selection import train_test_split, KFold
@@ -45,12 +47,14 @@ def _plain(obj):
 
 
 def _tensor_from_bytes_on_cpu(data):
+    """Load a tensor pickle on the CPU."""
     return torch.load(io.BytesIO(data), map_location='cpu', weights_only=False)
 
 
 class _CPUUnpickler(pickle.Unpickler):
     """ Unpickler that loads tensors pickled on a GPU onto the CPU. """
     def find_class(self, module, name):
+        """Resolve torch-storage classes while loading onto the CPU."""
         if module == 'torch.storage' and name == '_load_from_bytes':
             return _tensor_from_bytes_on_cpu
         return super().find_class(module, name)
@@ -177,8 +181,8 @@ class ProbabilisticModel(ABC):
         '''
             Performs k-fold cross-validation for model training.
 
-            Parameters:
-            -----------
+            Parameters
+            ----------
             xi : np.ndarray
                 Input features
             yt : np.ndarray
@@ -190,7 +194,7 @@ class ProbabilisticModel(ABC):
             **params : dict
                 Additional training parameters
 
-            Returns:
+            Returns
             -------
             train_losses : list
                 List of training losses for each fold
@@ -308,12 +312,14 @@ class ProbabilisticModel(ABC):
         x_fixed = np.median(X, axis=0)
  
         def embed(z):
+            """Embed active coordinates into the full germ parameter vector."""
             x = x_fixed.copy()
             x[active] = z
             return x
  
         if logpdf is not None:
             def log_density(Z):
+                """Evaluate a supplied log-density for active germ coordinates."""
                 Xf = np.tile(x_fixed, (Z.shape[0], 1))
                 Xf[:, active] = Z
                 return np.asarray(logpdf(Xf), dtype=float).ravel()
@@ -358,6 +364,7 @@ class ProbabilisticModel(ABC):
             if refine:
                 lo, hi = Z.min(axis=0), Z.max(axis=0)
                 def neg_lp(z):
+                    """Return negative log density within the sampled parameter bounds."""
                     if np.any(z < lo) or np.any(z > hi):    # no extrapolation beyond the samples
                         return np.inf
                     v = float(np.asarray(log_density(np.atleast_2d(z))).ravel()[0])
@@ -435,6 +442,7 @@ class ProbabilisticModel(ABC):
     # Rosenblatt transform) are the same in scaled and in physical units.
 
     def _reference_map(self, q_obs, z_obs, q_ref, **options):
+        """Map observational outputs to a reference condition."""
         raise NotImplementedError(f"{type(self).__name__} does not support effect removal.")
 
     def reference_inputs(self, q, subtracted_params, reference=None):
@@ -642,8 +650,8 @@ class ProbabilisticModel(ABC):
         calibration check: their scores should also be N(0, 1); use held-out healthy
         data for an honest check.
 
-        Parameters:
-        -----------
+        Parameters
+        ----------
         X_train, y_train : pd.DataFrame
             Healthy reference inputs and outputs (training or held-out data).
         q : pd.DataFrame
@@ -666,7 +674,7 @@ class ProbabilisticModel(ABC):
         **options :
             Model-specific mapping settings, see map_to_reference.
 
-        Returns:
+        Returns
         -------
         fig : matplotlib.figure.Figure
             Figure object of the plot
@@ -705,8 +713,8 @@ class ProbabilisticModel(ABC):
         Removes the effects of specified inputs from the reference and the monitoring data
         by distribution mapping (see map_to_reference).
 
-        Parameters:
-        -----------
+        Parameters
+        ----------
         X_train, y_train : pd.DataFrame
             Healthy reference inputs and outputs.
         q, QoI : pd.DataFrame
@@ -725,7 +733,7 @@ class ProbabilisticModel(ABC):
         **options :
             Model-specific mapping settings, see map_to_reference.
 
-        Returns:
+        Returns
         -------
         remained_ref : pd.DataFrame
             Reference outputs at the reference condition, with the index of y_train
@@ -746,8 +754,8 @@ class ProbabilisticModel(ABC):
         Plots the remained effects over time and classifies the monitoring samples
         (see weather_effect_subtraction.plot_remained_effects_over_time).
 
-        Parameters:
-        -----------
+        Parameters
+        ----------
         remained_ref, remained_mon : pd.DataFrame
             Reference and monitoring data after the effect removal (get_remained_effects).
         outputs : list of str, optional
@@ -765,7 +773,7 @@ class ProbabilisticModel(ABC):
         state_column : str
             Name of the added state column (default 'state').
 
-        Returns:
+        Returns
         -------
         fig : matplotlib.figure.Figure
         monitoring_states : pd.DataFrame
@@ -780,8 +788,8 @@ class ProbabilisticModel(ABC):
         '''
         Evaluates the predictive model using various metrics.
 
-        Parameters:
-        -----------
+        Parameters
+        ----------
         y_train : pd.DataFrame
             Training target values
         X_test : pd.DataFrame
@@ -791,7 +799,7 @@ class ProbabilisticModel(ABC):
         verbose : bool
             If True, prints the evaluation metrics (default is False)
 
-        Returns:
+        Returns
         -------
         list:
             List containing a DataFrame of evaluation metrics and a dictionary of model evaluation results.
@@ -955,6 +963,7 @@ class ProbabilisticModel(ABC):
     #     'mean', 'median' (n, D)
 
     def _predictive_summary(self, features, Z, probs, n_samples, seed, device=None):
+        """Return optional subclass-specific predictive summary quantities."""
         return {}
 
     # ------------------------------------------------------------------ #
@@ -988,6 +997,7 @@ class ProbabilisticModel(ABC):
         return pd.DataFrame(values, columns=columns)
 
     def clear_predictive_cache(self):
+        """Remove all cached predictive means and samples."""
         self._predictive_cache = OrderedDict()
 
     def predictive(self, features, n_samples=2000, seed=1997, device=None, cache=True, **options):
@@ -1102,7 +1112,7 @@ class ProbabilisticModel(ABC):
             Prepares the instance state for pickling. The training data stored by
             train_test_split (samples, QoI) are kept.
 
-            Returns:
+            Returns
             -------
             state : dict
                 The instance state dictionary without large training data attributes.
@@ -1122,8 +1132,8 @@ class ProbabilisticModel(ABC):
         '''
             Restores the instance state from the pickled state dictionary.
 
-            Parameters:
-            -----------
+            Parameters
+            ----------
             state : dict
                 The instance state dictionary to restore.
         '''
@@ -1147,10 +1157,12 @@ class ProbabilisticModel(ABC):
     _SAVED_ATTRS = ()
 
     def _config(self):
+        """Return serializable constructor configuration for checkpoint rebuilding."""
         raise NotImplementedError
 
     @staticmethod
     def _scaler_state(scaler):
+        """Return serializable state for a scikit-learn StandardScaler."""
         state = {'with_mean': bool(scaler.with_mean), 'with_std': bool(scaler.with_std),
                  'n_samples_seen': np.asarray(scaler.n_samples_seen_).tolist()}
         for attr in ('mean_', 'scale_', 'var_'):
@@ -1162,6 +1174,7 @@ class ProbabilisticModel(ABC):
 
     @staticmethod
     def _scaler_from_state(state):
+        """Rebuild a StandardScaler from serialized state."""
         scaler = StandardScaler(with_mean=state['with_mean'], with_std=state['with_std'])
         for attr in ('mean', 'scale', 'var'):
             value = state[attr]
@@ -1193,6 +1206,7 @@ class ProbabilisticModel(ABC):
 
     @classmethod
     def _subclass_named(cls, name):
+        """Find a loaded subclass in the class hierarchy by class name."""
         if cls.__name__ == name:
             return cls
         for sub in cls.__subclasses__():
@@ -1213,7 +1227,7 @@ class ProbabilisticModel(ABC):
         - '.pt' file: weights, scalers and settings only; read with
           weights_only=True, so a tampered file cannot run code. Needs Q.
 
-        Parameters:
+        Parameters
         -----------
         source : str, os.PathLike or bytes
             File path, or the bytes returned by save_model() without a name.
@@ -1223,7 +1237,7 @@ class ProbabilisticModel(ABC):
         trusted : bool, optional
             Allow loading a pickled file (default False).
 
-        Returns:
+        Returns
         -------
         ProbabilisticModel
         '''
@@ -1270,8 +1284,8 @@ class ProbabilisticModel(ABC):
         '''
         Saves the data-driven model to a file or returns a byte stream.
 
-        Parameters:
-        -----------
+        Parameters
+        ----------
         name : str, optional
             Name of the file to save the model, without extension (default is None).
         path : str, optional
@@ -1283,7 +1297,7 @@ class ProbabilisticModel(ABC):
                 training data and no Q; safe to load from untrusted sources.
                 Load with load_model(file, Q).
 
-        Returns:
+        Returns
         -------
         None or bytes
             If name is provided, saves the model to a file. Otherwise, returns a byte stream.
@@ -1309,3 +1323,4 @@ class ProbabilisticModel(ABC):
         with open(name, 'wb') as file:
             file.write(data)
         print(f"Model saved to {name}")
+

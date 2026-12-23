@@ -117,17 +117,19 @@ def df_from_unv(unv_filename):
 
 def preprocess_weather_data(weather_file, time_column='date'):
     '''
-        Preprocesses the weather data from a CSV file.
+    Preprocess weather data from a CSV file.
 
-        Parameters:
-        -----------
-            weather_file: str
-                path to the weather CSV file
+    Parameters
+    ----------
+    weather_file : str
+        Path to the weather CSV file.
+    time_column : str, optional
+        Column containing the weather timestamp.
 
-        Returns:
-        --------
-            weather_df: pd.DataFrame
-                preprocessed weather DataFrame
+    Returns
+    -------
+    weather_df : pd.DataFrame
+        Preprocessed weather DataFrame.
     '''
 
     weather_df = pd.read_csv(weather_file, index_col=None)
@@ -139,17 +141,19 @@ def preprocess_weather_data(weather_file, time_column='date'):
 
 def preprocess_weather_df(df, time_column='date'):
     '''
-        Preprocesses the weather data from a DataFrame.
+    Preprocess weather data stored in a DataFrame.
 
-        Parameters:
-        -----------
-            df: pd.DataFrame
-                weather DataFrame
+    Parameters
+    ----------
+    df : pd.DataFrame
+        Weather DataFrame.
+    time_column : str, optional
+        Column containing the weather timestamp.
 
-        Returns:
-        --------
-            weather_df: pd.DataFrame
-                preprocessed weather DataFrame
+    Returns
+    -------
+    weather_df : pd.DataFrame
+        Preprocessed weather DataFrame.
     '''
     weather_df = df.copy()
     if time_column == weather_df.index.name:
@@ -162,19 +166,21 @@ def preprocess_weather_df(df, time_column='date'):
 
 def merge_dataframes(df_modeshapes, df_weather, time_column='Datetime'):
     '''
-        Merges mode shape DataFrame with weather DataFrame based on nearest timestamps.
+    Merge mode-shape and weather DataFrames on timestamps.
 
-        Parameters:
-        -----------
-            df_modeshapes: pd.DataFrame 
-                Dataframe containing mode shape data
-            df_weather: pd.DataFrame 
-                Dataframe containing weather data
+    Parameters
+    ----------
+    df_modeshapes : pd.DataFrame
+        DataFrame containing mode-shape data.
+    df_weather : pd.DataFrame
+        DataFrame containing weather data.
+    time_column : str, optional
+        Timestamp column used for the merge.
 
-        Returns:
-        --------
-            merged_df: pd.DataFrame
-                Merged DataFrame
+    Returns
+    -------
+    merged_df : pd.DataFrame
+        Merged DataFrame.
     '''
     if time_column in df_modeshapes.columns and time_column in df_weather.columns:
         df_a = df_modeshapes.sort_values(by=time_column)
@@ -189,17 +195,17 @@ def merge_dataframes(df_modeshapes, df_weather, time_column='Datetime'):
 
 def separate__and_flip_modes(merged_df):
     '''
-        Separates the modes from the merged DataFrame and flips the eigenvectors.
+    Separate merged mode-shape data and flip eigenvector signs.
 
-        Parameters:
-        -----------
-            merged_df: pd.DataFrame
-                DataFrame containing the merged data
+    Parameters
+    ----------
+    merged_df : pd.DataFrame
+        DataFrame containing the merged data.
 
-        Returns:
-        -----------
-            modeshapes_dict: dictionary
-                Dictionary with mode ids as keys and DataFrames as values
+    Returns
+    -------
+    modeshapes_dict : dict
+        Dictionary keyed by mode identifier with DataFrames as values.
     '''
 
     modeshapes_df = merged_df.copy()
@@ -245,21 +251,21 @@ def merge_modes(modeshapes_dict):
 
 def select_modes(df, modes, X_cols):
     '''
-        Selects specified modes from the DataFrame and pivots the data so that each mode's data is in separate columns.
+    Select modes and pivot them into separate feature columns.
 
-        Parameters
-        -----------
-            df: pd.DataFrame
-                DataFrame containing the merged data
-            modes: list
-                List of mode ids to select
-            X_cols: list
-                List of weather columns to be used
+    Parameters
+    ----------
+    df : pd.DataFrame
+        DataFrame containing the merged data.
+    modes : list
+        Mode identifiers to select.
+    X_cols : list
+        Weather columns to retain.
 
-        Returns:
-        -----------
-            final_df: pd.DataFrame
-                Dataframe with selected modes and pivoted structure
+    Returns
+    -------
+    final_df : pd.DataFrame
+        DataFrame with selected modes and pivoted columns.
     '''
 
     # Pivot the DataFrame
@@ -287,29 +293,29 @@ def select_modes(df, modes, X_cols):
 
 def select_cols(data, modes, X_cols, y_cols):
     '''
-        Selects input features and output targets from the DataFrame based on specified modes and columns.
+    Select input features and output targets for the specified modes.
 
-        Parameters:
-        -----------
-            data: pd.DataFrame
-                Dataframe containing the merged data
-            modes: list
-                List of mode ids
-            X_cols: list
-                List of weather columns to be used
-            y_cols
-                Can be 'frequency', 'modeshapes', 'frequency+modeshapes', or a list of column names
+    Parameters
+    ----------
+    data : pd.DataFrame
+        DataFrame containing the merged data.
+    modes : list
+        Mode identifiers to select.
+    X_cols : list
+        Weather columns to use as input features.
+    y_cols : {'frequency', 'modeshapes', 'frequency+modeshapes'} or list of str
+        Target columns or target type to select.
 
-        Returns:
-        --------
-            X: pd.DataFrame
-                DataFrame of input features
-            y: pd.DataFrame
-                DataFrame of output targets
-            Q: VariableSet
-                VariableSet of input variables
-            y_names: list
-                List of output target names
+    Returns
+    -------
+    X : pd.DataFrame
+        DataFrame of input features.
+    y : pd.DataFrame
+        DataFrame of output targets.
+    Q : VariableSet
+        Variable set containing the input variables.
+    y_names : list of str
+        Names of the selected output targets.
     '''
 
     modes = sorted(modes)
@@ -351,26 +357,27 @@ def plot_correlation(input_df: pd.DataFrame,
                      annot: bool = True,
                      mode: str = 'input-output') -> plt.Figure:
     '''
-        Plots a correlation heatmap between input and output features.
+    Plot correlations between input and output features.
 
-        Parameters:
-        -----------
-            input_df: pd.DataFrame
-                Input features DataFrame
-            output_df: pd.DataFrame
-                Output targets DataFrame
-            input_features: list, optional
-                List of input feature names to include
-            output_features: list, optional
-                List of output feature names to include
-            annot: bool
-                Whether to annotate the heatmap with correlation values
-            mode: str
-                'input-output', 'input-input', or 'output-output'
+    Parameters
+    ----------
+    input_df : pd.DataFrame
+        Input features DataFrame.
+    output_df : pd.DataFrame
+        Output targets DataFrame.
+    input_features : list of str, optional
+        Input feature names to include.
+    output_features : list of str, optional
+        Output feature names to include.
+    annot : bool, optional
+        Whether to annotate the heatmap with correlation values.
+    mode : {'input-output', 'input-input', 'output-output'}, optional
+        Pair of feature groups to correlate.
 
-        Returns:
-        -------
-            matplotlib Figure
+    Returns
+    -------
+    matplotlib.figure.Figure
+        Correlation heatmap figure.
     '''
 
     base_cell_size = 0.8
@@ -444,26 +451,27 @@ def scatter_plot(input_df: pd.DataFrame,
                  hue_col: str = None,
                  title: str = None) -> plt.Figure:
     '''
-        Creates a scatter plot using two features from input or output dataframes.
+    Create a scatter plot for two input or output features.
 
-        Parameters:
-        -----------
-            input_df : pd.DataFrame
-                DataFrame containing input features
-            output_df: pd.DataFrame
-                DataFrame containing output features
-            x_col: str
-                Name of feature to use for x-axis
-            y_col: str
-                Name of feature to use for y-axis
-            hue_col: str, optional
-                Name of feature to color by
-            title : str, optional
-                Title for the plot
+    Parameters
+    ----------
+    input_df : pd.DataFrame
+        DataFrame containing input features.
+    output_df : pd.DataFrame
+        DataFrame containing output features.
+    x_col : str
+        Name of the feature used for the x-axis.
+    y_col : str
+        Name of the feature used for the y-axis.
+    hue_col : str, optional
+        Name of the feature used for color.
+    title : str, optional
+        Title for the plot.
 
-        Returns:
-        -------
-            matplotlib Figure
+    Returns
+    -------
+    matplotlib.figure.Figure
+        Scatter plot figure.
     '''
 
     # Merge input and output DataFrames for flexibility
@@ -501,17 +509,17 @@ def scatter_plot(input_df: pd.DataFrame,
 
 def remove_constant_columns(df: pd.DataFrame) -> (pd.DataFrame):
     '''
-        Removes columns with constant values from the DataFrame.
+    Remove columns whose values are constant.
 
-        Parameters
-        ----------
-            df: pd.DataFrame
-                Input DataFrame
+    Parameters
+    ----------
+    df : pd.DataFrame
+        Input DataFrame.
 
-        Returns
-        -----------
-            df: pd.DataFrame
-                DataFrame with constant columns removed
+    Returns
+    -------
+    df : pd.DataFrame
+        DataFrame with constant columns removed.
     '''
 
     constant_cols = [col for col in df.columns if df[col].dropna().nunique() == 1]
@@ -522,16 +530,17 @@ def remove_constant_columns(df: pd.DataFrame) -> (pd.DataFrame):
 
 def effects_to_json(effects):
     """
-        Converts a DataFrame of effects into a JSON-like structure.
+    Convert a DataFrame of parameter effects into JSON-like OMA records.
 
-        Parameters:
-        -----------
-            effects: pd.DataFrame
-                DataFrame containing the effects data
-        Returns:
-        --------
-            output: list
-                List of dictionaries representing the effects in a JSON-like format
+    Parameters
+    ----------
+    effects : pd.DataFrame
+        DataFrame containing mode frequencies and sensor eigenvectors.
+
+    Returns
+    -------
+    output : list of dict
+        JSON-like dictionaries containing the OMA data.
     """
 
     modes = sorted(
@@ -591,50 +600,62 @@ def json2unv(json, file_name, sensor_coords=None,
                     id1='NONE', id2='NONE', id3='NONE', id4='NONE', id5='NONE', model_type=1, analysis_type=2, data_ch=2, 
                     spec_data_type=8, data_type=2, n_data_per_node=3, load_case=1, modal_m=0, modal_damp_vis=0., modal_damp_his=0.):
     """
-        Converts JSON data to UNV format.
+    Write JSON OMA data to a Universal File (UNV) file.
 
-        Parameters:
-        -----------
-            json: list
-                List of dictionaries containing the OMA data
-            file_name: str
-                Name of the output UNV file
-            sensor_coords: dict, optional
-                Dictionary mapping sensor IDs to coordinates
-            units_code: int
-                Code for the units
-            units_description: str
-                Description of the units
-            temp_mode: int
-                Temperature mode
-            length: float
-                Length value
-            force: float
-                Force value
-            temp: float
-                Temperature value
-            temp_offset: float
-                Temperature offset value
-            def_cs: list, optional
-                List of default coordinate systems
-            disp_cs: list, optional
-                List of displacement coordinate systems
-            color: list, optional
-                List of colors
-            id1, id2, id3, id4, id5: str, optional
-                IDs for the UNV file
-            model_type: int
-                Type of the model
-            analysis_type: int
-                Type of the analysis
-            data_ch: int
-                Data channel number
-            spec_data_type: int
-                Specific data type
+    Parameters
+    ----------
+    json : list of dict
+        OMA records to write.
+    file_name : str
+        Name of the output UNV file.
+    sensor_coords : dict, optional
+        Mapping from sensor identifiers to coordinates.
+    units_code : int, optional
+        UNV units code.
+    units_description : str, optional
+        Description of the measurement units.
+    temp_mode : int, optional
+        UNV temperature mode.
+    length : float, optional
+        Length value for the UNV dataset.
+    force : float, optional
+        Force value for the UNV dataset.
+    temp : float, optional
+        Temperature value for the UNV dataset.
+    temp_offset : float, optional
+        Temperature offset for the UNV dataset.
+    def_cs : int, optional
+        Default coordinate-system identifier.
+    disp_cs : int, optional
+        Displacement coordinate-system identifier.
+    color : int, optional
+        UNV color identifier.
+    id1, id2, id3, id4, id5 : str, optional
+        Dataset identifiers.
+    model_type : int, optional
+        UNV model type.
+    analysis_type : int, optional
+        UNV analysis type.
+    data_ch : int, optional
+        UNV data channel.
+    spec_data_type : int, optional
+        UNV specific data type.
+    data_type : int, optional
+        UNV data type.
+    n_data_per_node : int, optional
+        Number of data values per node.
+    load_case : int, optional
+        UNV load-case identifier.
+    modal_m : float, optional
+        Modal mass value.
+    modal_damp_vis : float, optional
+        Modal viscous damping value.
+    modal_damp_his : float, optional
+        Modal hysteretic damping value.
 
-        Returns:
-        --------
-            None
+    Returns
+    -------
+    None
 
     """
 
@@ -769,6 +790,23 @@ def _parse_columns(columns):
 
 
 def _normalize_directions(directions) -> set[str]:
+    """Normalize direction names to x, y, and z identifiers.
+
+    Parameters
+    ----------
+    directions : str or iterable of str
+        Direction names or a sequence of direction names.
+
+    Returns
+    -------
+    set of str
+        Normalized direction identifiers.
+
+    Raises
+    ------
+    ValueError
+        If a direction is not x, y, z, ux, uy, or uz.
+    """
     if isinstance(directions, str):
         directions = [directions] if directions.lower() in ("x", "y", "z", "ux", "uy", "uz") \
             else list(directions)
@@ -783,6 +821,25 @@ def _normalize_directions(directions) -> set[str]:
 
 
 def _as_int_set(values: Iterable, what: str) -> set[int]:
+    """Convert positive integer selections to a validated set.
+
+    Parameters
+    ----------
+    values : int or iterable
+        Single integer or iterable of positive integers.
+    what : str
+        Description of the values used in validation errors.
+
+    Returns
+    -------
+    set of int
+        Validated positive integers.
+
+    Raises
+    ------
+    ValueError
+        If a value is not a positive integer.
+    """
     if isinstance(values, (int,)):
         values = [values]
     out = set()
@@ -795,7 +852,21 @@ def _as_int_set(values: Iterable, what: str) -> set[int]:
 
 @dataclass
 class QoIInfo:
-    """What a QoI DataFrame contains (see ``describe_QoI``)."""
+    """Description of the modes, nodes, and directions in a QoI DataFrame.
+
+    Attributes
+    ----------
+    modes : list of int
+        One-based mode identifiers.
+    has_frequencies : bool
+        Whether frequency columns are present.
+    has_mode_shapes : bool
+        Whether mode-shape columns are present.
+    nodes : list of int
+        Node identifiers found in mode-shape columns.
+    directions : list of str
+        Direction identifiers found in mode-shape columns.
+    """
     modes: list[int]
     has_frequencies: bool
     has_mode_shapes: bool
@@ -806,18 +877,20 @@ class QoIInfo:
 def describe_QoI(qoi: pd.DataFrame) -> QoIInfo:
     """Report which modes, nodes and directions a QoI DataFrame contains.
 
-    Returns a ``QoIInfo`` with
-        modes            sorted 1-based mode numbers found in any f or S column
-        has_frequencies  True if there is at least one f.<mode> column
-        has_mode_shapes  True if there is at least one S.<mode>.<node>.<axis> column
-        nodes            sorted 1-based node numbers (empty without mode shapes)
-        directions       e.g. ['x', 'y'], in x, y, z order (empty without mode shapes)
+    Parameters
+    ----------
+    qoi : pandas.DataFrame
+        QoI table containing ``f.<mode>`` and/or
+        ``S.<mode>.<node>.<axis>`` columns.
 
-    Fields can be read as attributes (``info.modes``) or turned into a dict
-    with ``dataclasses.asdict(info)``.
-
-    Example
+    Returns
     -------
+    QoIInfo
+        Description of the sorted modes, nodes, directions, and available
+        frequency or mode-shape data.
+
+    Examples
+    --------
     >>> info = describe_QoI(y_df)
     >>> info.modes, info.directions
     ([1, 2, 3, 4], ['x', 'y'])

@@ -1,3 +1,5 @@
+"""Plotting helpers for probabilistic posterior distributions."""
+
 import matplotlib.pyplot as plt
 import pandas as pd
 import seaborn as sns
@@ -129,3 +131,4 @@ def posterior_plot(model_obj, mdn_samples, extra_point=None, extra_point_name='E
         fig._legend.remove()
     _finalize_pairplot_layout(fig, legend_elements, 'Prior and Posterior Distributions')
     return fig
+

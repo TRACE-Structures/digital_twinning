@@ -19,6 +19,10 @@ shared parameters.
 
 * :class:`~digital_twinning.model_updating.PODLowRank` -- reduce measurement
   dimensionality via proper orthogonal decomposition for efficient updates
+* :class:`~digital_twinning.model_updating.BlockPOD` -- apply POD independently
+  to named groups of output components
+* :class:`~digital_twinning.model_updating.ReducedGaussianLikelihood` --
+  evaluate Gaussian measurement likelihoods in the reduced POD space
 * Plotting module provides posterior visualizations for individual and joint
   updates
 

@@ -233,7 +233,20 @@ def inside_central_interval(u, level):
 
 
 def coverage_from_pit(u, levels):
-    """ Empirical coverage of the central intervals, shape (len(levels), D). """
+    """Compute empirical coverage from probability-integral-transform values.
+
+    Parameters
+    ----------
+    u : array-like, shape (n_rows, n_targets)
+        PIT values for observations and targets.
+    levels : array-like
+        Central interval levels to evaluate.
+
+    Returns
+    -------
+    numpy.ndarray, shape (n_levels, n_targets)
+        Empirical coverage at each requested level.
+    """
     u = np.asarray(u, dtype=float)
     u = u.reshape(len(u), -1)
     return np.stack([inside_central_interval(u, L).mean(0) for L in levels])
@@ -252,13 +265,30 @@ def clopper_pearson(k, n, conf=0.95):
 #  Comparing two models on the same rows                                   #
 # ---------------------------------------------------------------------- #
 def paired_comparison(scores_a, scores_b, n_boot=5000, conf=0.95, seed=0):
-    """ Paired comparison of per-row scores of two models on the same test rows.
+    """Compare per-row scores from two models on the same test rows.
 
-        d_i = a_i - b_i (negative: model A is better for a lower-is-better score).
+    Parameters
+    ----------
+    scores_a : array-like, shape (n_rows,)
+        Scores for model A.
+    scores_b : array-like, shape (n_rows,)
+        Scores for model B.
+    n_boot : int, optional
+        Number of bootstrap resamples.
+    conf : float, optional
+        Confidence level for the interval.
+    seed : int, optional
+        Random seed used by the bootstrap.
 
-        Returns
-        -------
-        dict
+    Returns
+    -------
+    dict
+        Paired mean-difference, bootstrap confidence interval, and p-value.
+
+    Notes
+    -----
+    ``d_i = scores_a[i] - scores_b[i]``; negative differences favor model A
+    when lower scores indicate better predictions.
             mean_diff, ci_low, ci_high (bootstrap percentile interval of the mean
             difference), p_value (paired t-test), win_rate (fraction of rows where
             A < B), n.

@@ -1,3 +1,5 @@
+"""CRPS-based probabilistic predictive model."""
+
 from .ProbabilisticModel import ProbabilisticModel
 import warnings
 import torch
@@ -315,6 +317,7 @@ class CRPS(ProbabilisticModel):
         offset = [0]
 
         def reduce_obs(chunk):
+            """Update observation marginal scores and copula weights."""
             a, c = offset[0], chunk.shape[0]
             offset[0] += c
             sorted_s, A = sorted_samples_and_copula(chunk.double().numpy(), copula)
@@ -335,6 +338,7 @@ class CRPS(ProbabilisticModel):
         offset = [0]
 
         def reduce_ref(chunk):
+            """Update reference marginal scores and mapped quantiles."""
             a, c = offset[0], chunk.shape[0]
             offset[0] += c
             sorted_s, A = sorted_samples_and_copula(chunk.double().numpy(), copula)
@@ -488,6 +492,7 @@ class CRPS(ProbabilisticModel):
         """
 
         def __init__(self, input_size, output_size, layers, n_epsilon):
+            """Initialize CRPS network layers and optional epsilon sampling."""
             super().__init__()
 
             default_neurons = 32
@@ -554,6 +559,7 @@ class CRPS(ProbabilisticModel):
             return crps.crps_loss_mv(self(xb, n_samples=n_samples), yb).mean()
 
         def get_batch_ixs(self, like_tensor, batch_size=16, permute=True):
+            """Split a tensor into indices for batched evaluation."""
             if like_tensor.shape[0] <= batch_size:
                 return torch.arange(like_tensor.shape[0]).unsqueeze(0)
             ixs = torch.randperm(like_tensor.shape[0]) if permute else torch.arange(like_tensor.shape[0])
@@ -716,4 +722,6 @@ class CRPS(ProbabilisticModel):
             return True
 
         def _cpu_state(self):
+            """Return a CPU copy of the network state dictionary."""
             return {k: v.detach().to("cpu", copy=True) for k, v in self.state_dict().items()}
+

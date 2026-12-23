@@ -294,14 +294,23 @@ class DigitalTwin:
         return pred.ravel()
 
     def estimate_error_variances(self, n_samples=20000):
-        """ Estimate the full-space error variances (diagonal of C_E) by sampling E
+        """Estimate full-space error variances by sampling the error distribution.
 
-            Assumes independent components, as in Eqs. (30)-(32). Pass C_E to update()
-            directly if the exact variances are known.
+        Parameters
+        ----------
+        n_samples : int, optional
+            Number of error samples to draw.
 
-            Returns
-            -------
-            var : numpy.ndarray, shape (m,) """
+        Returns
+        -------
+        var : numpy.ndarray, shape (n_outputs,)
+            Estimated error variance for each output.
+
+        Notes
+        -----
+        This assumes independent output components. Pass an exact covariance to
+        :meth:`update` when component variances or correlations are known.
+        """
         
         samples = np.asarray(self.E.sample(n_samples), dtype=float)
         return samples.var(axis=0, ddof=1)
@@ -340,15 +349,20 @@ class DigitalTwin:
         return logpr
     
     def get_mean_and_var_of_posterior(self, scaled=True):
-        """ Get the mean and variance of the posterior parameter distribution
+        """Return posterior parameter means and variances.
 
-            Returns
-            -------
-            means_df : pandas.DataFrame
-                DataFrame containing the mean of the posterior parameter distribution
-            
-            variances_df : pandas.DataFrame
-                DataFrame containing the variance of the posterior parameter distribution """
+        Parameters
+        ----------
+        scaled : bool, optional
+            If True, convert means and variances to physical parameter units.
+
+        Returns
+        -------
+        means_df : pandas.DataFrame
+            Posterior means indexed by parameter name.
+        variances_df : pandas.DataFrame
+            Posterior variances indexed by parameter name.
+        """
         
         sampler = self.sampler
         post_samples = sampler.get_chain(flat=True)
@@ -362,12 +376,18 @@ class DigitalTwin:
         return means_df, variances_df
     
     def get_posterior_samples(self, scaled=True):
-        """ Get the samples from the posterior parameter distribution
+        """Return posterior parameter samples.
 
-            Returns
-            -------
-            post_samples_df : pandas.DataFrame
-                DataFrame containing the samples from the posterior parameter distribution"""
+        Parameters
+        ----------
+        scaled : bool, optional
+            If True, convert samples from germ coordinates to physical units.
+
+        Returns
+        -------
+        post_samples_df : pandas.DataFrame
+            Posterior samples with one column per parameter.
+        """
         
         sampler = self.sampler
         post_samples = sampler.get_chain(flat=True)
@@ -452,6 +472,7 @@ class DigitalTwin:
         logp = self.sampler.get_log_prob(flat=True)
 
         def objective_logp(theta):
+            """Evaluate the joint log posterior for one parameter vector."""
             lp = np.asarray(self.get_logprob(np.asarray(theta, dtype=float)), dtype=float)
             if lp.size != 1:
                 raise ValueError(f"get_logprob returned {lp.size} values instead of one; "
@@ -567,5 +588,21 @@ class DigitalTwin:
         return fig
 
     def animate_MCMC(self, X_train, filename=None, **anim_kwargs):
-        """ Animate the MCMC random walk (see mcmc_animation.animate_MCMC_walk) """
+        """Animate the MCMC random walk.
+
+        Parameters
+        ----------
+        X_train : array-like or pandas.DataFrame
+            Training input samples used to define the prior visualization.
+        filename : str or os.PathLike, optional
+            Output image or video path. If omitted, a Matplotlib animation is returned.
+        **anim_kwargs : dict
+            Additional keyword arguments passed to
+            :func:`model_updating.mcmc_animation.animate_MCMC_walk`.
+
+        Returns
+        -------
+        matplotlib.animation.FuncAnimation or str
+            In-memory animation, or the saved animation path when a filename is given.
+        """
         return animate_MCMC_walk(self, X_train, filename=filename, **anim_kwargs)

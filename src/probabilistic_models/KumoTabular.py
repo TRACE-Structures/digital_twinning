@@ -1,3 +1,5 @@
+"""Tabular probabilistic marginal and copula models built with Kumo."""
+
 from .MarginalCopulaModel import MarginalCopulaModel, Marginal
 import warnings
 import numpy as np
@@ -37,6 +39,15 @@ class QuantileMarginal(Marginal):
             Knots used for the tail slopes (default 9: tau 0.001 to 0.010, 0.990 to 0.999).
     """
     def __init__(self, q, tail_knots=9):
+        """Initialize a normal-score quantile marginal.
+
+        Parameters
+        ----------
+        q : numpy.ndarray, shape (n_rows, 999)
+            Predicted quantiles in the scaled output space.
+        tail_knots : int, optional
+            Number of outer quantile knots used for Gaussian tail slopes.
+        """
         q = np.asarray(q, dtype=float)
         if q.ndim != 2 or q.shape[1] != len(LEVELS):
             raise ValueError(f"expected quantiles of shape (n, {len(LEVELS)}), got {q.shape}")
@@ -75,25 +86,31 @@ class QuantileMarginal(Marginal):
 
     # -- Marginal interface -------------------------------------------------------
     def score(self, y, eps=None):
+        """Return normal scores for observed values."""
         return self._segment(y)[0]
 
     def quantile_from_score(self, z, eps=None):
+        """Return values corresponding to normal-score quantiles."""
         return self._value(np.asarray(z, dtype=float).reshape(-1, 1))[:, 0]
 
     def cdf(self, y):
+        """Return cumulative probabilities for observed values."""
         return ndtr(self.score(y))
 
     def icdf(self, p):
+        """Return values at cumulative probability levels."""
         p = np.clip(np.asarray(p, dtype=float), 1e-12, 1 - 1e-12)
         if p.ndim == 1:
             p = np.broadcast_to(p, (self.q.shape[0], len(p)))
         return self._value(ndtri(p))
 
     def logpdf(self, y):
+        """Return log probability density at observed values."""
         z, slope = self._segment(y)
         return -0.5 * z ** 2 - _LOG_SQRT_2PI - np.log(slope)
 
     def median(self):
+        """Return marginal median values."""
         return self.q[:, 499].copy()                                          # tau = 0.5
 
     def _pieces(self):
@@ -119,10 +136,12 @@ class QuantileMarginal(Marginal):
         return m1, m2
 
     def mean(self):
+        """Return marginal mean values."""
         m1, _ = self._moments(np.zeros(self.q.shape[0]))
         return m1
 
     def variance(self):
+        """Return marginal variance values."""
         mu = self.mean()
         m1, m2 = self._moments(mu)                                           # centred: no cancellation
         return np.maximum(m2 - m1 ** 2, 0.0)
@@ -175,6 +194,7 @@ class KumoTabular(MarginalCopulaModel):
 
     def __init__(self, Q, QoI_names, inverse=False, size='large', n_estimators=8, random_state=0,
                  query_chunk_size=2048, estimator_batch_size=1, half_precision=True, pretrained=True):
+        """Initialize a Kumo Tabular marginal-copula model."""
         if size not in ('small', 'medium', 'large'):
             raise ValueError(f"size must be 'small', 'medium' or 'large', got '{size}'")
         self.Q = Q
@@ -207,12 +227,14 @@ class KumoTabular(MarginalCopulaModel):
         return net
 
     def _fit_context(self, X, Y, device):
+        """Prepare scaled training arrays as Kumo in-context data."""
         if X.shape[0] > self.MAX_CONTEXT_ROWS or X.shape[1] > self.MAX_COLUMNS:
             warnings.warn(f"{X.shape[0]} context rows x {X.shape[1]} columns exceeds Kumo Tabular's pretraining "
                           f"scope ({self.MAX_CONTEXT_ROWS} rows, {self.MAX_COLUMNS} columns); quality may drop.")
         return {'X': np.asarray(X, dtype=np.float32).copy(), 'Y': np.asarray(Y, dtype=np.float32).copy()}
 
     def _marginal(self, context, j, X, device=None):
+        """Create a quantile marginal for one output and queried inputs."""
         return QuantileMarginal(self._quantiles(context['X'], context['Y'][:, j], X, device))
 
     def _quantiles(self, X_context, y_context, X_query, device=None):

@@ -1,3 +1,5 @@
+"""Mixture-density-network probabilistic model."""
+
 from .ProbabilisticModel import ProbabilisticModel
 import warnings
 import torch
@@ -481,6 +483,7 @@ class MDN(ProbabilisticModel):
                 The number of mixture components in the MDN.
         """
         def __init__(self, input_size, output_size, layers, n_components):
+            """Initialize MDN network layers and mixture utility."""
             super().__init__()
 
             self.mdn_mv_util = MDNMV(n_components, output_size)
@@ -527,6 +530,7 @@ class MDN(ProbabilisticModel):
             return next(self.parameters()).device
 
         def forward(self, x):
+            """Return network mixture parameters for input rows."""
             return self.all_layers(x)
 
         def loss_fn(self, outputs, labels):
@@ -534,6 +538,7 @@ class MDN(ProbabilisticModel):
             return -self.mdn_mv_util.log_likelihood(outputs, labels, min_log_proba=-20).mean()
 
         def get_batch_ixs(self, like_tensor, batch_size=16, permute=True):
+            """Split a tensor into indices for batched evaluation."""
             if like_tensor.shape[0] <= batch_size:
                 return torch.arange(like_tensor.shape[0]).unsqueeze(0)
             ixs = torch.randperm(like_tensor.shape[0]) if permute else torch.arange(like_tensor.shape[0])
@@ -690,4 +695,6 @@ class MDN(ProbabilisticModel):
             return True
 
         def _cpu_state(self):
+            """Return a CPU copy of the network state dictionary."""
             return {k: v.detach().to("cpu", copy=True) for k, v in self.state_dict().items()}
+

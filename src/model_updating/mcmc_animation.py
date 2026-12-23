@@ -103,6 +103,7 @@ def animate_MCMC_walk(DigitalTwin, X_train, filename=None, include_burn=True, st
 
     # ------------------------------------------------ chains in physical parameters
     def to_physical(chain):
+        """Convert a chain of germ coordinates to physical parameters."""
         T, W, _ = chain.shape
         return np.asarray(Q.germ2variable(chain.reshape(-1, d)), dtype=float).reshape(T, W, d)
 
@@ -139,6 +140,7 @@ def animate_MCMC_walk(DigitalTwin, X_train, filename=None, include_burn=True, st
     bounds = Q.get_bounds()
 
     def limits(custom, j):
+        """Resolve custom or model-bound axis limits for one parameter."""
         if custom is None:
             return tuple(bounds[j])
         value = custom.get(names[j]) if isinstance(custom, dict) else custom[j]
@@ -149,6 +151,7 @@ def animate_MCMC_walk(DigitalTwin, X_train, filename=None, include_burn=True, st
     grids = [np.linspace(*xlims[j], n_grid) for j in range(d)]
 
     def density(x, grid):
+        """Estimate a one-dimensional density over a grid."""
         x = x[np.isfinite(x)]
         if x.size > max_kde_samples:
             x = x[np.linspace(0, x.size - 1, max_kde_samples).astype(int)]
@@ -157,6 +160,7 @@ def animate_MCMC_walk(DigitalTwin, X_train, filename=None, include_burn=True, st
         return gaussian_kde(x)(grid)
 
     def frame_samples(t):
+        """Return all available samples at a sampling frame."""
         if t >= n_burn:
             return main[:t - n_burn + 1].reshape(-1, d)    # all samples drawn so far
         return chain[t]                                    # current walker positions
@@ -293,6 +297,7 @@ def animate_MCMC_walk(DigitalTwin, X_train, filename=None, include_burn=True, st
     prefix = f'{title_prefix} \u2013 ' if title_prefix else ''
 
     def update(t):
+        """Update all artists for one MCMC animation frame."""
         cur = chain[t]
         if t >= n_burn:
             k = t - n_burn
@@ -335,6 +340,7 @@ def animate_MCMC_walk(DigitalTwin, X_train, filename=None, include_burn=True, st
         history_artists = list(visited.values())
 
         def update_interactive(t):
+            """Update sampled history and walker artists for an interactive frame."""
             set_history(0, t)
             return history_artists + update(t)
 
@@ -350,9 +356,11 @@ def animate_MCMC_walk(DigitalTwin, X_train, filename=None, include_burn=True, st
     state = {'background': clean_background, 'last': -1}
 
     def reset():
+        """Clear cached rendering state for the next frame."""
         state['background'], state['last'] = clean_background, -1
 
     def render(t):
+        """Render one frame using a cached Matplotlib background."""
         canvas.restore_region(state['background'])
         if show_history and t > state['last']:
             # draw only the iterations since the previous frame, then keep them in the background

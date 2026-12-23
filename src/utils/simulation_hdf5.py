@@ -454,29 +454,40 @@ def create_simulation_file(
     compression_opts: int | None = 4,
     overwrite: bool = False,
 ) -> None:
-    """ Write everything known up front and pre-allocate the result datasets.
+    """Write metadata and preallocate result datasets for a simulation study.
 
-        Parameters
-        ----------
-        Q : VariableSet
-            Describing the input variables
-        samples : array (n_sims, n_vars) in Q's variable order
-            e.g. from ``Q.sample(n)``, or a DataFrame with Q's variable names as columns
-        n_modes : int
-            Number of modes requested per solve
-        node_coordinates : array, shape (n_nodes, 3), or None if unknown.
-            With None, ``node_ids`` is required, the coordinates are stored as NaN and the ``nodes`` group gets the attribute ``coordinates_missing = True`` (False otherwise).
-        node_ids : array, shape (n_nodes,), optional — defaults to 0..n_nodes-1.
-            Results passed to ``write_simulation_result`` are matched against these.
-        simulation_ids : array, shape (n_sims,), optional — defaults to 0..n_sims-1
-        components : displacement directions to store, e.g. "xy", ("x", "y") or ("ux", "uy").
-            Defaults to all three. Only these datasets are created, and every result written to the file must provide exactly these.
-        metadata : Mapping | None
-            Optional mapping written as root attributes (e.g. {"solver": "MAPDL 2025 R2", "mode_normalization": "mass"})
-        compression, compression_opts : int
-            Passed to h5py for the mode-shape datasets
-        overwrite : boolean
-            Whether to replace an existing file. False by default so a finished or half-finished run is never wiped by accident.
+    Parameters
+    ----------
+    path : str or os.PathLike
+        Destination HDF5 file.
+    Q : VariableSet
+        Distribution definitions for the input variables.
+    samples : array-like, shape (n_sims, n_variables)
+        Input samples in variable-set order or a matching DataFrame.
+    n_modes : int
+        Maximum number of modes requested per simulation.
+    node_coordinates : array-like, shape (n_nodes, 3), optional
+        Cartesian node coordinates. If omitted, ``node_ids`` is required and
+        coordinates are stored as NaN.
+    node_ids : array-like, shape (n_nodes,), optional
+        Node identifiers used to match results; defaults to zero-based indices.
+    simulation_ids : array-like, shape (n_sims,), optional
+        Simulation identifiers; defaults to zero-based indices.
+    components : str or iterable of str, optional
+        Displacement components to store.
+    metadata : Mapping, optional
+        Root-level HDF5 attributes.
+    compression : str or None, optional
+        HDF5 compression method.
+    compression_opts : int or None, optional
+        HDF5 compression options.
+    overwrite : bool, optional
+        Whether to replace an existing file.
+
+    Returns
+    -------
+    None
+        This function writes the initialized file to disk.
     """
     components = normalize_components(components)
     samples = _samples_array(samples, Q)
@@ -554,21 +565,26 @@ def create_simulation_file(
 # 2. Write one simulation's results
 # ---------------------------------------------------------------------------
 def write_simulation_result(path, index: int, frequencies, mode_shapes, node_ids=None) -> None:
-    """ Store the results of simulation ``index`` and mark it done.
+    """Store one simulation result and mark it complete.
 
-        Parameters
-        ----------
-        index : int
-            Row of ``samples`` this result belongs to. Writing the same index again overwrites its earlier result.
-        frequencies : array, shape (k,), with k <= n_modes.
-            If the solver found fewer modes than requested, the missing ones stay NaN.
-        mode_shapes : array
-            Array of shape (k, n_nodes, C), where C is the number of components stored in the file (in x, y, z order), or a dict
-            {component: (k, n_nodes)} with exactly the file's components as keys ("x" or "ux" style). With a single component, (k, n_nodes) also works.
-        node_ids : node IDs in the order the mode shapes are given.
-            If provided, the data is reordered to the file's node order (and an error is raised
-            if the node sets differ). If omitted, the data must already be in the file's node order.
-        """
+    Parameters
+    ----------
+    path : str or os.PathLike
+        HDF5 simulation file.
+    index : int
+        Sample row receiving the result.
+    frequencies : array-like, shape (k,)
+        Frequencies found by the solver, with ``k <= n_modes``.
+    mode_shapes : array-like or dict
+        Component mode shapes, or a mapping of component names to arrays.
+    node_ids : array-like, shape (n_nodes,), optional
+        Node identifiers in the order supplied for ``mode_shapes``.
+
+    Returns
+    -------
+    None
+        This function updates the existing HDF5 file.
+    """
     freqs = np.asarray(frequencies, dtype=np.float64).ravel()
 
     with h5py.File(path, "r+") as f:
@@ -606,18 +622,22 @@ def write_simulation_result(path, index: int, frequencies, mode_shapes, node_ids
 # 3. Mark a failed solve
 # ---------------------------------------------------------------------------
 def mark_failed(path, index: int, message: str = "") -> None:
-    """ Mark simulation ``index`` as failed and store an optional error message.
-        Any earlier results for that index are cleared to NaN.
-        
-        Parameters
-        ----------
-        path : str
-            Path to the simulation file.
-        index : int
-            Row of ``samples`` this result belongs to.
-        message : str, optional
-            Error message to store.
-        """
+    """Mark one simulation as failed and clear its stored results.
+
+    Parameters
+    ----------
+    path : str or os.PathLike
+        HDF5 simulation file.
+    index : int
+        Sample row to mark as failed.
+    message : str, optional
+        Solver error message to store.
+
+    Returns
+    -------
+    None
+        This function updates the existing HDF5 file.
+    """
     with h5py.File(path, "r+") as f:
         index = _check_index(f, index)
         f["simulations/mode/frequencies"][index] = np.nan
@@ -658,6 +678,24 @@ class SimulationFileError(ValueError):
 
 
 def _get_dataset(f, name: str, problems: list, required: bool = True):
+    """Get an HDF5 dataset and record validation problems.
+
+    Parameters
+    ----------
+    f : h5py.File or h5py.Group
+        Open HDF5 container.
+    name : str
+        Dataset name relative to the container.
+    problems : list of str
+        Validation-problem list to append to.
+    required : bool, optional
+        Whether to report a missing dataset.
+
+    Returns
+    -------
+    h5py.Dataset or None
+        Dataset when present and of dataset type.
+    """
     obj = f.get(name)
     if obj is None:
         if required:
@@ -670,6 +708,18 @@ def _get_dataset(f, name: str, problems: list, required: bool = True):
 
 
 def _is_numeric(ds) -> bool:
+    """Return whether an HDF5 dataset has a numeric dtype.
+
+    Parameters
+    ----------
+    ds : h5py.Dataset
+        Dataset to inspect.
+
+    Returns
+    -------
+    bool
+        True for integer or floating-point data.
+    """
     return ds.dtype.kind in "fiu"
 
 
@@ -866,12 +916,19 @@ def _build_variable_set(f, registry) -> VariableSet:
 # 4. Which simulations still need to run
 # ---------------------------------------------------------------------------
 def pending_simulations(path, retry_failed: bool = True) -> np.ndarray:
-    """Indices of simulations without a stored result. ``path`` can be a file
-    path or an open ``h5py.File`` (left open).
+    """Return simulation indices that still need to run.
 
-    With ``retry_failed=True`` (default) failed simulations are included, so
-    rerunning the loop retries them; with False only never-run ones are returned.
-    A file without a status dataset counts as complete (empty result).
+    Parameters
+    ----------
+    path : str, os.PathLike, or h5py.File
+        HDF5 file or open file handle.
+    retry_failed : bool, optional
+        Include previously failed simulations.
+
+    Returns
+    -------
+    numpy.ndarray, shape (n_pending,), dtype int64
+        Indices requiring computation.
     """
     with _open_for_reading(path) as f:
         info = validate_simulation_file(f, require_mode_shapes=False)
@@ -886,8 +943,20 @@ def pending_simulations(path, retry_failed: bool = True) -> np.ndarray:
 # 5. Read everything back
 # ---------------------------------------------------------------------------
 def read_variable_set(path, registry: Mapping | None = None) -> VariableSet:
-    """Rebuild only the VariableSet stored in the file. ``path`` can be a
-    file path or an open ``h5py.File`` (left open)."""
+    """Rebuild the VariableSet stored in an HDF5 simulation file.
+
+    Parameters
+    ----------
+    path : str, os.PathLike, or h5py.File
+        HDF5 file or open file handle.
+    registry : Mapping or None, optional
+        Distribution registry used to rebuild variable distributions.
+
+    Returns
+    -------
+    VariableSet
+        Rebuilt input-variable distribution.
+    """
     with _open_for_reading(path) as f:
         validate_simulation_file(f, require_samples=False, require_frequencies=False,
                                  require_mode_shapes=False, registry=registry)
@@ -1046,6 +1115,7 @@ def _parse_qoi_columns(columns):
 
 
 def _as_frame(obj, name: str) -> pd.DataFrame:
+    """Convert a DataFrame or CSV path into a DataFrame."""
     if isinstance(obj, pd.DataFrame):
         return obj
     if isinstance(obj, (str, os.PathLike)):
@@ -1069,18 +1139,31 @@ def dataframes_to_hdf5(
 
     Parameters
     ----------
-    Q : VariableSet whose variable names match the sample columns. The CSV
-        only holds values, so the distributions must come from Q.
-    samples : DataFrame (n_sims, n_vars) or CSV path, columns = Q's variable
-        names in any order.
-    qoi : DataFrame or CSV path with columns f.1 ... f.M and
-        S.<mode>.<node>.<x|y|z> for every mode, node and stored direction —
-        the format ``read_simulation_file`` returns. Column order does not
-        matter; the stored directions are taken from the headers.
-    node_coordinates : (n_nodes, 3), optional. If omitted, coordinates are
-        stored as NaN and flagged with ``nodes.attrs["coordinates_missing"]``.
-    node_ids : (n_nodes,), optional. Defaults to 1..N, i.e. the node numbers
-        used in the headers.
+    path : str or os.PathLike
+        Destination HDF5 file.
+    Q : VariableSet
+        Input-variable distributions whose names match sample columns.
+    samples : pandas.DataFrame or str or os.PathLike
+        Input samples with columns matching ``Q.variable_names()``.
+    qoi : pandas.DataFrame or str or os.PathLike
+        QoI values in ``read_simulation_file`` DataFrame format.
+    node_coordinates : array-like, shape (n_nodes, 3), optional
+        Cartesian node coordinates.
+    node_ids : array-like, shape (n_nodes,), optional
+        Node identifiers.
+    metadata : Mapping or None, optional
+        Root-level HDF5 attributes.
+    compression : str or None, optional
+        HDF5 compression method.
+    compression_opts : int or None, optional
+        HDF5 compression options.
+    overwrite : bool, optional
+        Whether to replace an existing file.
+
+    Returns
+    -------
+    None
+        This function writes the simulation file to disk.
 
     Rows of ``samples`` and ``qoi`` are matched by index, which must be the
     same set in both. Integer indices become ``simulation_id``s. A row whose
@@ -1138,12 +1221,39 @@ def write_simulation_hdf5(
 ) -> None:
     """Write a complete set of results in one call (all data already in memory).
 
-    frequencies : array, shape (n_sims, n_modes)
-    mode_shapes : array (n_sims, n_modes, n_nodes, C) or
-                  {component: (n_sims, n_modes, n_nodes)}
-    components : directions stored. If None, taken from the dict keys, or
-                 all three for an array with a last axis of 3.
-    Other parameters as in ``create_simulation_file``.
+    Parameters
+    ----------
+    path : str or os.PathLike
+        Destination HDF5 file.
+    Q : VariableSet
+        Distribution definitions for input variables.
+    samples : array-like, shape (n_sims, n_variables)
+        Input-variable samples.
+    frequencies : array-like, shape (n_sims, n_modes)
+        Simulated frequencies.
+    mode_shapes : array-like or dict
+        Mode shapes as a component-last array or component mapping.
+    node_coordinates : array-like, shape (n_nodes, 3)
+        Cartesian node coordinates.
+    node_ids : array-like, shape (n_nodes,), optional
+        Node identifiers.
+    simulation_ids : array-like, shape (n_sims,), optional
+        Simulation identifiers.
+    components : str or iterable of str, optional
+        Stored displacement components.
+    metadata : Mapping or None, optional
+        Root-level HDF5 attributes.
+    compression : str or None, optional
+        HDF5 compression method.
+    compression_opts : int or None, optional
+        HDF5 compression options.
+    overwrite : bool, optional
+        Whether to replace an existing file.
+
+    Returns
+    -------
+    None
+        This function writes the simulation file to disk.
     """
     frequencies = np.atleast_2d(np.asarray(frequencies, dtype=np.float64))
     if components is None:
@@ -1192,6 +1302,7 @@ if __name__ == "__main__":
     )
 
     def fake_solve(i):
+        """Generate a deterministic fake solver result or simulated failure."""
         if i == 7:
             raise RuntimeError("Solver did not converge")
         k = 8 if i == 3 else n_modes  # sim 3 finds fewer modes

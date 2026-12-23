@@ -31,4 +31,6 @@ Workflow
 
 .. autofunction:: read_simulation_file
 
+.. autofunction:: read_variable_set
+
 .. autofunction:: dataframes_to_hdf5

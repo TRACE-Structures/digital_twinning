@@ -1,3 +1,5 @@
+"""Predictive-model implementations and supporting utilities."""
+
 from .plotting_functions import *
 from .LinReg import *
 from .GBT import *
